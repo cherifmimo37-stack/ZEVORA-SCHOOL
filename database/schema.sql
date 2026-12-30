@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS users_role_status_idx ON users(role,status);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS parent_student (
   parent_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
