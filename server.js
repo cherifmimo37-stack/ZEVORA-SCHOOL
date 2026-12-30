@@ -126,7 +126,7 @@ app.post('/api/auth/change-password', requireDatabase, authLimiter, requireAuth,
   if(currentPassword===newPassword) return res.status(400).json({error:'اختر كلمة مرور مختلفة عن الحالية.'});
   const hash=await bcrypt.hash(newPassword,12);
   await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2',[hash,req.auth.id]);
-  await pool.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id) VALUES($1,'password_changed','user',$1)",[req.auth.id]);
+  await pool.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id) VALUES($1,'password_changed','user',$2)",[req.auth.id,String(req.auth.id)]);
   setAuthCookie(res,signToken(req.user));
   res.json({ok:true,message:'تم تغيير كلمة المرور بنجاح.'});
 }));
