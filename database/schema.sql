@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS guardian_consents (
   parent_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   consent_text_version VARCHAR(30) NOT NULL,
+  consent_text TEXT NOT NULL,
   consented_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   ip_address INET,
   user_agent TEXT,
