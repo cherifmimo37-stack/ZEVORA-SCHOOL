@@ -45,7 +45,7 @@ function requireDatabase(req, res, next) {
 }
 function signToken(user) {
   if (JWT_SECRET.length < 32) throw new Error('JWT_SECRET must contain at least 32 characters');
-  return jwt.sign({ sub: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d', issuer: 'zevora-school' });
+  return jwt.sign({ sub: user.id, role: user.role, sv: Number(user.session_version || 0) }, JWT_SECRET, { expiresIn: '7d', issuer: 'zevora-school' });
 }
 function setAuthCookie(res, token) {
   res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
@@ -58,8 +58,8 @@ async function requireAuth(req, res, next) {
   catch { return res.status(401).json({ error: 'انتهت الجلسة. سجل الدخول من جديد.' }); }
   if (!pool) return res.status(503).json({ error: 'قاعدة البيانات غير مهيأة.' });
   try {
-    const account = await pool.query('SELECT role,status FROM users WHERE id=$1',[decoded.sub]);
-    if (!account.rowCount || account.rows[0].status !== 'active' || account.rows[0].role !== decoded.role) {
+    const account = await pool.query('SELECT role,status,session_version FROM users WHERE id=$1',[decoded.sub]);
+    if (!account.rowCount || account.rows[0].status !== 'active' || account.rows[0].role !== decoded.role || Number(account.rows[0].session_version) !== Number(decoded.sv || 0)) {
       return res.status(401).json({ error: 'الحساب غير نشط أو انتهت صلاحيته.' });
     }
     req.auth = { id: decoded.sub, role: decoded.role };
@@ -128,7 +128,9 @@ app.post('/api/auth/change-password', requireDatabase, authLimiter, requireAuth,
   if(!(await bcrypt.compare(currentPassword,req.user.password_hash))) return res.status(403).json({error:'كلمة المرور الحالية غير صحيحة.'});
   if(currentPassword===newPassword) return res.status(400).json({error:'اختر كلمة مرور مختلفة عن الحالية.'});
   const hash=await bcrypt.hash(newPassword,12);
-  await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2',[hash,req.auth.id]);
+  await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW(),session_version=session_version+1 WHERE id=$2 RETURNING session_version',[hash,req.auth.id]);
+  const version=await pool.query('SELECT session_version FROM users WHERE id=$1',[req.auth.id]);
+  req.user.session_version=version.rows[0].session_version;
   await pool.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id) VALUES($1,'password_changed','user',$2)",[req.auth.id,String(req.auth.id)]);
   setAuthCookie(res,signToken(req.user));
   res.json({ok:true,message:'تم تغيير كلمة المرور بنجاح.'});
@@ -406,7 +408,7 @@ app.get('/api/admin/users', requireDatabase, requireAuth, allow('admin'), asyncR
 app.patch('/api/admin/users/:userId/status', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const status=clean(req.body.status);
   if(!['active','suspended','rejected'].includes(status)) return res.status(400).json({error:'حالة الحساب غير صالحة.'});
-  const result=await pool.query("UPDATE users SET status=$1,updated_at=NOW() WHERE id=$2 AND role<>'admin' RETURNING id,full_name,email,role,status",[status,req.params.userId]);
+  const result=await pool.query("UPDATE users SET status=$1,updated_at=NOW(),session_version=session_version+1 WHERE id=$2 AND role<>'admin' RETURNING id,full_name,email,role,status",[status,req.params.userId]);
   if(!result.rowCount) return res.status(404).json({error:'المستخدم غير موجود.'});
   await pool.query('INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5)',[req.auth.id,'user_status_changed','user',req.params.userId,JSON.stringify({status})]);
   res.json({user:result.rows[0]});
