@@ -48,10 +48,17 @@
 - `GET /api/student/assignments`, `POST /api/student/assignments/:assignmentId/submit`
 - `GET /api/admin/overview`, `GET /api/admin/users`, `PATCH /api/admin/users/:userId/status`
 - `POST /api/admin/classrooms`, `POST /api/admin/announcements`, `GET /api/announcements`
+- `PATCH /api/teacher/courses/:courseId/status`, `GET /api/courses/:courseId/lessons`
+
+## صفحات الواجهة
+- `/` الصفحة الرئيسية وفضاء التلميذ التجريبي.
+- `/login.html` التسجيل وتسجيل الدخول.
+- `/workspace.html` مساحة العمل حسب الدور.
+- `/setup-admin.html` إنشاء المدير الأول مرة واحدة.
 
 ## ما لم يكتمل بعد
 - ربط واجهة التلميذ فعلياً بالـ API، وإنشاء واجهات الأستاذ والولي والمدير.
-- التسجيل الآمن لولي الأمر وربط الأبناء بموافقة موثقة.
+- ربط حساب الولي بالأبناء بموافقة موثقة.
 - الجداول والحضور والدرجات وكشوف النقاط الكاملة.
 - دمج مزود حصص مباشرة وتخزين فيديو موثوق.
 - بوابة دفع متاحة قانونياً وتقنياً في الجزائر.
