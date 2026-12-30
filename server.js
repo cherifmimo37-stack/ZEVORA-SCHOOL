@@ -355,7 +355,7 @@ app.patch('/api/admin/users/:userId/status', requireDatabase, requireAuth, allow
 app.post('/api/admin/classrooms', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const name=clean(req.body.name), grade=clean(req.body.gradeLevel), year=clean(req.body.academicYear)||String(new Date().getFullYear());
   const capacity=Number(req.body.capacity||30);
-  if(name.length<2 || !VALID_GRADES.includes(grade) || !/^\\d{4}-\\d{4}$/.test(year) || !Number.isInteger(capacity) || capacity<1 || capacity>100) return res.status(400).json({error:'تحقق من اسم القسم والمستوى والسعة.'});
+  if(name.length<2 || !VALID_GRADES.includes(grade) || !/^\d{4}-\d{4}$/.test(year) || !Number.isInteger(capacity) || capacity<1 || capacity>100) return res.status(400).json({error:'تحقق من اسم القسم والمستوى والسعة.'});
   const result=await pool.query('INSERT INTO classrooms(name,grade_level,academic_year,capacity) VALUES($1,$2,$3,$4) RETURNING *',[name,grade,year,capacity]);
   res.status(201).json({classroom:result.rows[0]});
 }));
