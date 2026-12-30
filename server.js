@@ -320,6 +320,8 @@ async function shutdown(){
   if(server) server.close(async()=>{ if(pool) await pool.end(); process.exit(0); });
   else { if(pool) await pool.end(); process.exit(0); }
 }
-start().catch(error=>{ console.error('Startup failed:',error.message); process.exit(1); });
-process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
+if(require.main===module){
+  start().catch(error=>{ console.error('Startup failed:',error.message); process.exit(1); });
+  process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
+}
 module.exports = { app, validEmail, validPassword };
