@@ -141,6 +141,13 @@ app.get('/api/courses', requireDatabase, requireAuth, currentUser, asyncRoute(as
   const result = await pool.query(`SELECT c.id,c.title,c.description,c.grade_level,c.created_at,u.full_name AS teacher_name,s.name AS subject_name,s.icon AS subject_icon FROM courses c JOIN users u ON u.id=c.teacher_id LEFT JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.created_at DESC`,params);
   res.json({courses:result.rows});
 }));
+app.get('/api/courses/:courseId/lessons', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT l.id,l.title,l.summary,l.video_url,l.resource_url,l.sort_order
+  FROM lessons l JOIN courses c ON c.id=l.course_id
+  WHERE c.id=$1 AND ((c.teacher_id=$2 AND $3='teacher') OR $3='admin' OR (c.status='published' AND l.published=TRUE AND c.grade_level=$4))
+  ORDER BY l.sort_order,l.created_at`,[req.params.courseId,req.user.id,req.user.role,req.user.grade_level||'']);
+  res.json({lessons:result.rows});
+}));
 app.post('/api/teacher/courses', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), description=clean(req.body.description), grade=clean(req.body.gradeLevel), subjectId=clean(req.body.subjectId)||null;
   if(title.length<3 || title.length>180 || !grade) return res.status(400).json({error:'أدخل عنوان الدورة والمستوى الدراسي.'});
