@@ -128,8 +128,7 @@ app.post('/api/auth/change-password', requireDatabase, authLimiter, requireAuth,
   if(!(await bcrypt.compare(currentPassword,req.user.password_hash))) return res.status(403).json({error:'كلمة المرور الحالية غير صحيحة.'});
   if(currentPassword===newPassword) return res.status(400).json({error:'اختر كلمة مرور مختلفة عن الحالية.'});
   const hash=await bcrypt.hash(newPassword,12);
-  await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW(),session_version=session_version+1 WHERE id=$2 RETURNING session_version',[hash,req.auth.id]);
-  const version=await pool.query('SELECT session_version FROM users WHERE id=$1',[req.auth.id]);
+  const version=await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW(),session_version=session_version+1 WHERE id=$2 RETURNING session_version',[hash,req.auth.id]);
   req.user.session_version=version.rows[0].session_version;
   await pool.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id) VALUES($1,'password_changed','user',$2)",[req.auth.id,String(req.auth.id)]);
   setAuthCookie(res,signToken(req.user));
