@@ -22,6 +22,7 @@ const pool = process.env.DATABASE_URL ? new Pool({
   connectionTimeoutMillis: 10000
 }) : null;
 
+app.set('trust proxy', 1); // Render's single trusted reverse-proxy hop
 app.disable('x-powered-by');
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '1mb' }));
