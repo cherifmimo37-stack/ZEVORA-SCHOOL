@@ -35,6 +35,7 @@ const clean = value => String(value ?? '').trim();
 const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
 const validPassword = value => typeof value === 'string' && value.length >= 10;
 const VALID_GRADES = ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'];
+const GUARDIAN_CONSENT_TEXT = 'أقرّ أنني الولي القانوني وأوافق على إنشاء حساب التلميذ ومعالجة بياناته التعليمية وفق سياسة الخصوصية.';
 const validHttpsUrl = value => { if (!value) return true; try { return new URL(value).protocol === 'https:'; } catch { return false; } };
 const safeUser = row => ({ id: row.id, fullName: row.full_name, email: row.email, phone: row.phone, role: row.role, status: row.status, gradeLevel: row.grade_level, createdAt: row.created_at });
 
@@ -250,7 +251,7 @@ app.post('/api/parent/children', requireDatabase, requireAuth, allow('parent'), 
     const created=await client.query("INSERT INTO users(full_name,email,password_hash,role,status,grade_level) VALUES($1,$2,$3,'student','active',$4) RETURNING *",[fullName,email,hash,grade]);
     const student=created.rows[0];
     await client.query('INSERT INTO parent_student(parent_id,student_id) VALUES($1,$2)',[req.auth.id,student.id]);
-    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4)",[req.auth.id,student.id,req.ip,clean(req.get('user-agent')).slice(0,500)]);
+    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,consent_text,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4,$5)",[req.auth.id,student.id,GUARDIAN_CONSENT_TEXT,req.ip,clean(req.get('user-agent')).slice(0,500)]);
     await client.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,'guardian_consent_recorded','student',$2,$3)",[req.auth.id,student.id,JSON.stringify({consentTextVersion:'2026-12-v1'})]);
     await client.query('COMMIT');
     res.status(201).json({student:safeUser(student),message:'تم إنشاء حساب التلميذ وربطه بحسابك.'});
@@ -273,7 +274,7 @@ app.post('/api/parent/link-requests', requireDatabase, requireAuth, allow('paren
   try{
     await client.query('BEGIN');
     await client.query("INSERT INTO parent_link_requests(parent_id,student_id,status) VALUES($1,$2,'pending') ON CONFLICT(parent_id,student_id) DO UPDATE SET status=CASE WHEN parent_link_requests.status='rejected' THEN 'pending' ELSE parent_link_requests.status END,created_at=NOW()",[req.auth.id,studentId]);
-    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4) ON CONFLICT(parent_id,student_id) DO UPDATE SET consent_text_version=EXCLUDED.consent_text_version,consented_at=NOW(),ip_address=EXCLUDED.ip_address,user_agent=EXCLUDED.user_agent",[req.auth.id,studentId,req.ip,clean(req.get('user-agent')).slice(0,500)]);
+    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,consent_text,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4,$5) ON CONFLICT(parent_id,student_id) DO UPDATE SET consent_text_version=EXCLUDED.consent_text_version,consent_text=EXCLUDED.consent_text,consented_at=NOW(),ip_address=EXCLUDED.ip_address,user_agent=EXCLUDED.user_agent",[req.auth.id,studentId,GUARDIAN_CONSENT_TEXT,req.ip,clean(req.get('user-agent')).slice(0,500)]);
     await client.query('COMMIT');
     res.status(201).json({message:'تم تسجيل موافقتك وإرسال طلب الربط. لن تظهر بيانات التلميذ قبل موافقته.'});
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
