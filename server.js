@@ -202,12 +202,12 @@ app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requi
   if(answer.length<1 || answer.length>20000) return res.status(400).json({error:'اكتب إجابتك (حتى 20 ألف حرف).'});
   const result=await pool.query(`INSERT INTO submissions(assignment_id,student_id,answer_text)
   SELECT a.id,$2,$3 FROM assignments a JOIN courses c ON c.id=a.course_id
-  WHERE a.id=$1 AND a.published=TRUE AND c.grade_level=$4
+  WHERE a.id=$1 AND a.published=TRUE AND c.status='published' AND c.grade_level=$4
   ON CONFLICT(assignment_id,student_id) DO UPDATE SET answer_text=EXCLUDED.answer_text,submitted_at=NOW()
   WHERE submissions.graded_at IS NULL
   RETURNING id,assignment_id,submitted_at`,[req.params.assignmentId,req.user.id,answer,req.user.grade_level||'']);
   if(!result.rowCount){
-    const graded=await pool.query(`SELECT sub.graded_at FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND sub.student_id=$2 AND a.published=TRUE AND c.grade_level=$3`,[req.params.assignmentId,req.user.id,req.user.grade_level||'']);
+    const graded=await pool.query(`SELECT sub.graded_at FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND sub.student_id=$2 AND a.published=TRUE AND c.status='published' AND c.grade_level=$3`,[req.params.assignmentId,req.user.id,req.user.grade_level||'']);
     if(graded.rowCount && graded.rows[0].graded_at) return res.status(409).json({error:'تم تصحيح هذا الواجب. لا يمكن تعديل الإجابة بعد التصحيح.'});
     return res.status(404).json({error:'الواجب غير موجود أو غير متاح.'});
   }
@@ -260,8 +260,8 @@ app.patch('/api/student/parent-requests/:requestId', requireDatabase, requireAut
 }));
 app.get('/api/parent/children', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
   const result=await pool.query(`SELECT u.id,u.full_name,u.grade_level,
-  (SELECT COUNT(*)::int FROM assignments a JOIN courses c ON c.id=a.course_id WHERE a.published=TRUE AND c.grade_level=u.grade_level) AS available_assignments,
-  (SELECT COUNT(*)::int FROM submissions s JOIN assignments a ON a.id=s.assignment_id JOIN courses c ON c.id=a.course_id WHERE s.student_id=u.id AND c.grade_level=u.grade_level) AS submitted_assignments
+  (SELECT COUNT(*)::int FROM assignments a JOIN courses c ON c.id=a.course_id WHERE a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level) AS available_assignments,
+  (SELECT COUNT(*)::int FROM submissions s JOIN assignments a ON a.id=s.assignment_id JOIN courses c ON c.id=a.course_id WHERE s.student_id=u.id AND a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level) AS submitted_assignments
   FROM parent_student ps JOIN users u ON u.id=ps.student_id WHERE ps.parent_id=$1 ORDER BY u.full_name`,[req.auth.id]);
   res.json({children:result.rows});
 }));
@@ -307,6 +307,14 @@ app.post('/api/teacher/courses/:courseId/sessions', requireDatabase, requireAuth
     [req.params.courseId,title,startsAt,endsAt,meetingUrl,req.auth.id]);
   if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة أو لا تملك صلاحية إدارتها.'});
   res.status(201).json({session:result.rows[0]});
+}));
+app.patch('/api/teacher/sessions/:sessionId/status', requireDatabase, requireAuth, allow('teacher'), asyncRoute(async(req,res)=>{
+  const status=clean(req.body.status);
+  if(!['scheduled','live','completed','cancelled'].includes(status)) return res.status(400).json({error:'حالة الحصة غير صالحة.'});
+  const result=await pool.query(`UPDATE class_sessions cs SET status=$1 FROM courses c
+    WHERE cs.id=$2 AND cs.course_id=c.id AND c.teacher_id=$3 RETURNING cs.id,cs.status`,[status,req.params.sessionId,req.auth.id]);
+  if(!result.rowCount) return res.status(404).json({error:'الحصة غير موجودة أو لا تملك صلاحية إدارتها.'});
+  res.json({session:result.rows[0]});
 }));
 app.get('/api/sessions', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
   let sql,params;
