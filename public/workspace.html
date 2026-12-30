@@ -89,8 +89,12 @@ async function studentView(user){
  const an=card('📢 إعلانات المدرسة',true);await announcements(an);
 }
 async function parentView(){
- el('title').textContent='فضاء الولي';el('subtitle').textContent='تابع إنجازات أبنائك وواجباتهم بأمان.';
- const link=card('🔗 ربط حساب التلميذ');makeForm(link,[{label:'رمز الربط المكوّن من 8 أحرف',name:'code',min:8,max:8,placeholder:'مثال: A1B2C3D4'}],'إرسال طلب الربط',async(v,_,f)=>{await api('/api/parent/link-requests',{method:'POST',body:JSON.stringify(v)});note('أرسلنا الطلب. يجب أن يوافق التلميذ.');f.reset()});
+ el('title').textContent='فضاء الولي';el('subtitle').textContent='أنشئ حسابات أبنائك بموافقتك القانونية، وتابع إنجازاتهم التعليمية.';
+ const create=card('🎒 إنشاء حساب تلميذ جديد',true);
+ create.append(node('p','بصفتك الولي القانوني، أدخل بيانات حساب ابنك ووافق صراحة على إنشاء الحساب ومعالجة بياناته التعليمية.','muted'));
+ makeForm(create,[{label:'الاسم الكامل للتلميذ',name:'fullName'},{label:'البريد الإلكتروني الذي سيستعمله التلميذ للدخول',name:'email',type:'email'},{label:'كلمة مرور أولية (10 أحرف على الأقل)',name:'password',type:'password'},{label:'المستوى الدراسي',name:'gradeLevel',type:'select',options:GRADES.map(g=>({label:g,value:g}))},{label:'أقرّ أنني الولي القانوني لهذا التلميذ وأوافق على إنشاء حسابه ومعالجة بياناته التعليمية وفق سياسة الخصوصية.',name:'guardianConsent',type:'checkbox'}],'إنشاء حساب التلميذ',async(v,inputs,f)=>{v.guardianConsent=inputs.guardianConsent.checked;await api('/api/parent/children',{method:'POST',body:JSON.stringify(v)});note('تم إنشاء حساب التلميذ وربطه بحسابك.');f.reset();await load()});
+ const link=card('🔗 ربط حساب تلميذ موجود');
+ makeForm(link,[{label:'رمز الربط المكوّن من 8 أحرف',name:'code',min:8,max:8,placeholder:'مثال: A1B2C3D4'},{label:'أقرّ أنني الولي القانوني وأوافق على معالجة بيانات هذا التلميذ.',name:'guardianConsent',type:'checkbox'}],'إرسال طلب الربط',async(v,inputs,f)=>{v.guardianConsent=inputs.guardianConsent.checked;await api('/api/parent/link-requests',{method:'POST',body:JSON.stringify(v)});note('تم تسجيل موافقتك وإرسال طلب الربط. يجب أن يوافق التلميذ أيضاً.');f.reset()});
  const kids=await api('/api/parent/children'), c=card('👨‍👩‍👧 أبنائي المرتبطون',true);
  if(!kids.children.length)addEmpty(c,'لا توجد حسابات مرتبطة. اطلب رمز الربط من التلميذ.');
  kids.children.forEach(k=>{const r=row(c),m=node('div',null,'row-main');m.append(node('b',k.full_name),node('div',k.grade_level||'المستوى غير محدد','muted'),node('div','الواجبات المنجزة: '+k.submitted_assignments+' من '+k.available_assignments,'muted'));r.append(m)});
