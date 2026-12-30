@@ -80,7 +80,7 @@ app.get('/api/health', asyncRoute(async (req, res) => {
 }));
 app.get('/api/catalog', (req, res) => res.json({
   grades: ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'],
-  roles: [{ id:'student',label:'تلميذ'},{id:'teacher',label:'أستاذ'},{id:'parent',label:'ولي'}]
+  roles: [{ id:'teacher',label:'أستاذ'},{id:'parent',label:'ولي' }]
 }));
 
 app.post('/api/auth/register', requireDatabase, authLimiter, asyncRoute(async (req, res) => {
@@ -90,7 +90,8 @@ app.post('/api/auth/register', requireDatabase, authLimiter, asyncRoute(async (r
   if (fullName.length < 3 || fullName.length > 120) return res.status(400).json({ error: 'الاسم يجب أن يكون بين 3 و120 حرفاً.' });
   if (!validEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صحيح.' });
   if (!validPassword(password)) return res.status(400).json({ error: 'كلمة المرور يجب ألا تقل عن 10 أحرف.' });
-  if (!['student','teacher','parent'].includes(role)) return res.status(400).json({ error: 'نوع الحساب غير مسموح.' });
+  if (role === 'student') return res.status(403).json({ error: 'حساب التلميذ ينشئه ولي الأمر من فضائه بعد الموافقة على معالجة بياناته.' });
+  if (!['teacher','parent'].includes(role)) return res.status(400).json({ error: 'نوع الحساب غير مسموح.' });
   if (role === 'student' && !VALID_GRADES.includes(gradeLevel)) return res.status(400).json({ error: 'اختر مستوى دراسياً صحيحاً.' });
   const hash = await bcrypt.hash(password, 12);
   const status = role === 'teacher' ? 'pending' : 'active';
@@ -227,17 +228,44 @@ app.get('/api/student/parent-code', requireDatabase, requireAuth, allow('student
   if(!code)return res.status(503).json({error:'تعذر إنشاء رمز الربط. حاول مجدداً.'});
   res.json({code});
 }));
+app.post('/api/parent/children', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
+  const fullName=clean(req.body.fullName), email=clean(req.body.email).toLowerCase(), password=req.body.password, grade=clean(req.body.gradeLevel);
+  if(fullName.length<3 || fullName.length>120 || !validEmail(email) || !validPassword(password) || !VALID_GRADES.includes(grade))
+    return res.status(400).json({error:'تحقق من اسم التلميذ والبريد وكلمة المرور والمستوى الدراسي.'});
+  if(req.body.guardianConsent!==true) return res.status(400).json({error:'يجب تأكيد أنك الولي القانوني وموافقتك الصريحة قبل إنشاء الحساب.'});
+  const hash=await bcrypt.hash(password,12), client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const created=await client.query("INSERT INTO users(full_name,email,password_hash,role,status,grade_level) VALUES($1,$2,$3,'student','active',$4) RETURNING *",[fullName,email,hash,grade]);
+    const student=created.rows[0];
+    await client.query('INSERT INTO parent_student(parent_id,student_id) VALUES($1,$2)',[req.auth.id,student.id]);
+    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4)",[req.auth.id,student.id,req.ip,clean(req.get('user-agent')).slice(0,500)]);
+    await client.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,'guardian_consent_recorded','student',$2,$3)",[req.auth.id,student.id,JSON.stringify({consentTextVersion:'2026-12-v1'})]);
+    await client.query('COMMIT');
+    res.status(201).json({student:safeUser(student),message:'تم إنشاء حساب التلميذ وربطه بحسابك.'});
+  }catch(error){
+    await client.query('ROLLBACK');
+    if(error.code==='23505') return res.status(409).json({error:'هذا البريد الإلكتروني مستخدم بالفعل.'});
+    throw error;
+  }finally{client.release();}
+}));
 app.post('/api/parent/link-requests', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
   const code=clean(req.body.code).toUpperCase();
   if(!/^[A-F0-9]{8}$/.test(code))return res.status(400).json({error:'رمز الربط غير صالح.'});
+  if(req.body.guardianConsent!==true)return res.status(400).json({error:'أكد أولاً أنك الولي القانوني وموافقتك على معالجة بيانات التلميذ.'});
   const found=await pool.query("SELECT id FROM users WHERE parent_link_code=$1 AND role='student' AND status='active'",[code]);
   if(!found.rowCount)return res.status(404).json({error:'لم يتم العثور على تلميذ بهذا الرمز.'});
   const studentId=found.rows[0].id;
-  if(studentId===req.auth.id)return res.status(400).json({error:'لا يمكن ربط الحساب بنفسه.'});
   const linked=await pool.query('SELECT 1 FROM parent_student WHERE parent_id=$1 AND student_id=$2',[req.auth.id,studentId]);
   if(linked.rowCount)return res.status(409).json({error:'هذا التلميذ مرتبط بحسابك بالفعل.'});
-  await pool.query("INSERT INTO parent_link_requests(parent_id,student_id,status) VALUES($1,$2,'pending') ON CONFLICT(parent_id,student_id) DO UPDATE SET status=CASE WHEN parent_link_requests.status='rejected' THEN 'pending' ELSE parent_link_requests.status END,created_at=NOW()",[req.auth.id,studentId]);
-  res.status(201).json({message:'أرسلنا طلب الربط. يجب أن يوافق التلميذ من حسابه.'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query("INSERT INTO parent_link_requests(parent_id,student_id,status) VALUES($1,$2,'pending') ON CONFLICT(parent_id,student_id) DO UPDATE SET status=CASE WHEN parent_link_requests.status='rejected' THEN 'pending' ELSE parent_link_requests.status END,created_at=NOW()",[req.auth.id,studentId]);
+    await client.query("INSERT INTO guardian_consents(parent_id,student_id,consent_text_version,ip_address,user_agent) VALUES($1,$2,'2026-12-v1',$3,$4) ON CONFLICT(parent_id,student_id) DO UPDATE SET consent_text_version=EXCLUDED.consent_text_version,consented_at=NOW(),ip_address=EXCLUDED.ip_address,user_agent=EXCLUDED.user_agent",[req.auth.id,studentId,req.ip,clean(req.get('user-agent')).slice(0,500)]);
+    await client.query('COMMIT');
+    res.status(201).json({message:'تم تسجيل موافقتك وإرسال طلب الربط. لن تظهر بيانات التلميذ قبل موافقته.'});
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
 }));
 app.get('/api/student/parent-requests', requireDatabase, requireAuth, allow('student'), asyncRoute(async(req,res)=>{
   const result=await pool.query("SELECT r.id,r.status,r.created_at,u.full_name AS parent_name,u.email AS parent_email FROM parent_link_requests r JOIN users u ON u.id=r.parent_id WHERE r.student_id=$1 AND r.status='pending' ORDER BY r.created_at DESC",[req.auth.id]);
