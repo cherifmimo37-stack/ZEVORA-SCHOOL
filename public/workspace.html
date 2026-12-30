@@ -100,7 +100,11 @@ async function parentView(){
  kids.children.forEach(k=>{const r=row(c),m=node('div',null,'row-main');m.append(node('b',k.full_name),node('div',k.grade_level||'المستوى غير محدد','muted'),node('div','الواجبات المنجزة: '+k.submitted_assignments+' من '+k.available_assignments,'muted'));r.append(m)});
  const an=card('📢 إعلانات المدرسة',true);await announcements(an);
 }
-async function load(){box.innerHTML='';try{const {user}=await api('/api/auth/me');el('userName').textContent=user.fullName+' · '+({admin:'مدير',teacher:'أستاذ',student:'تلميذ',parent:'ولي'}[user.role]||'حساب');if(user.role==='admin')await adminView();else if(user.role==='teacher')await teacherView(user);else if(user.role==='student')await studentView(user);else if(user.role==='parent')await parentView();else throw Error('نوع الحساب غير معروف.');note('تم تحميل بيانات حسابك بنجاح.')}catch(e){note(e.message,true);if(/تسجيل الدخول|انتهت الجلسة|الحساب غير متاح/.test(e.message))setTimeout(()=>location.href='/login.html',900)}}
+async function securityView(){
+ const c=card('🔐 أمان الحساب');
+ makeForm(c,[{label:'كلمة المرور الحالية',name:'currentPassword',type:'password'},{label:'كلمة المرور الجديدة (10 أحرف على الأقل)',name:'newPassword',type:'password'},{label:'تأكيد كلمة المرور الجديدة',name:'confirmPassword',type:'password'}],'تغيير كلمة المرور',async(v,_,f)=>{if(v.newPassword!==v.confirmPassword)throw Error('تأكيد كلمة المرور غير مطابق.');delete v.confirmPassword;await api('/api/auth/change-password',{method:'POST',body:JSON.stringify(v)});note('تم تغيير كلمة المرور. احفظها في مكان آمن.');f.reset()});
+}
+async function load(){box.innerHTML='';try{const {user}=await api('/api/auth/me');el('userName').textContent=user.fullName+' · '+({admin:'مدير',teacher:'أستاذ',student:'تلميذ',parent:'ولي'}[user.role]||'حساب');if(user.role==='admin')await adminView();else if(user.role==='teacher')await teacherView(user);else if(user.role==='student')await studentView(user);else if(user.role==='parent')await parentView();else throw Error('نوع الحساب غير معروف.');await securityView();note('تم تحميل بيانات حسابك بنجاح.')}catch(e){note(e.message,true);if(/تسجيل الدخول|انتهت الجلسة|الحساب غير متاح/.test(e.message))setTimeout(()=>location.href='/login.html',900)}}
 el('logout').addEventListener('click',async()=>{try{await api('/api/auth/logout',{method:'POST'})}finally{location.href='/login.html'}});
 load();
 </script>
