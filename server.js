@@ -201,8 +201,13 @@ app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requi
   SELECT a.id,$2,$3 FROM assignments a JOIN courses c ON c.id=a.course_id
   WHERE a.id=$1 AND a.published=TRUE AND c.grade_level=$4
   ON CONFLICT(assignment_id,student_id) DO UPDATE SET answer_text=EXCLUDED.answer_text,submitted_at=NOW()
+  WHERE submissions.graded_at IS NULL
   RETURNING id,assignment_id,submitted_at`,[req.params.assignmentId,req.user.id,answer,req.user.grade_level||'']);
-  if(!result.rowCount) return res.status(404).json({error:'الواجب غير موجود أو غير متاح.'});
+  if(!result.rowCount){
+    const graded=await pool.query(`SELECT sub.graded_at FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND sub.student_id=$2 AND a.published=TRUE AND c.grade_level=$3`,[req.params.assignmentId,req.user.id,req.user.grade_level||'']);
+    if(graded.rowCount && graded.rows[0].graded_at) return res.status(409).json({error:'تم تصحيح هذا الواجب. لا يمكن تعديل الإجابة بعد التصحيح.'});
+    return res.status(404).json({error:'الواجب غير موجود أو غير متاح.'});
+  }
   res.status(201).json({submission:result.rows[0]});
 }));
 
@@ -257,6 +262,68 @@ app.get('/api/parent/children', requireDatabase, requireAuth, allow('parent'), a
   FROM parent_student ps JOIN users u ON u.id=ps.student_id WHERE ps.parent_id=$1 ORDER BY u.full_name`,[req.auth.id]);
   res.json({children:result.rows});
 }));
+
+// Teacher assessment workflow: teachers can only review work submitted to their own courses.
+app.get('/api/teacher/submissions', requireDatabase, requireAuth, allow('teacher'), asyncRoute(async(req,res)=>{
+  const status=clean(req.query.status);
+  const result=await pool.query(`SELECT sub.id,sub.answer_text,sub.submitted_at,sub.score,sub.feedback,sub.graded_at,
+    a.title AS assignment_title,a.max_score,a.due_at,c.id AS course_id,c.title AS course_title,
+    u.id AS student_id,u.full_name AS student_name,u.email AS student_email,u.grade_level
+    FROM submissions sub
+    JOIN assignments a ON a.id=sub.assignment_id
+    JOIN courses c ON c.id=a.course_id
+    JOIN users u ON u.id=sub.student_id
+    WHERE c.teacher_id=$1 AND ($2::text IS NULL OR ($2='pending' AND sub.graded_at IS NULL) OR ($2='graded' AND sub.graded_at IS NOT NULL))
+    ORDER BY sub.submitted_at DESC LIMIT 300`,[req.auth.id,['pending','graded'].includes(status)?status:null]);
+  res.json({submissions:result.rows});
+}));
+app.patch('/api/teacher/submissions/:submissionId/grade', requireDatabase, requireAuth, allow('teacher'), asyncRoute(async(req,res)=>{
+  const score=Number(req.body.score), feedback=clean(req.body.feedback);
+  if(!Number.isFinite(score) || score<0 || feedback.length>5000) return res.status(400).json({error:'أدخل علامة صحيحة وملاحظات لا تتجاوز 5000 حرف.'});
+  const result=await pool.query(`UPDATE submissions sub SET score=$1,feedback=$2,graded_at=NOW()
+    FROM assignments a,courses c
+    WHERE sub.id=$3 AND sub.assignment_id=a.id AND a.course_id=c.id AND c.teacher_id=$4 AND $1<=a.max_score
+    RETURNING sub.id,sub.score,sub.feedback,sub.graded_at,a.max_score`,[score,feedback||null,req.params.submissionId,req.auth.id]);
+  if(!result.rowCount){
+    const exists=await pool.query(`SELECT sub.id,a.max_score FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE sub.id=$1 AND c.teacher_id=$2`,[req.params.submissionId,req.auth.id]);
+    if(exists.rowCount) return res.status(400).json({error:'العلامة تتجاوز الدرجة القصوى للواجب ('+exists.rows[0].max_score+').' });
+    return res.status(404).json({error:'الإجابة غير موجودة أو لا تملك صلاحية تصحيحها.'});
+  }
+  await pool.query('INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5)',[req.auth.id,'submission_graded','submission',req.params.submissionId,JSON.stringify({score})]);
+  res.json({submission:result.rows[0],message:'تم حفظ التصحيح وإرجاع العلامة للتلميذ.'});
+}));
+
+// Lesson schedule: a teacher owns the course; students only see published courses.
+app.post('/api/teacher/courses/:courseId/sessions', requireDatabase, requireAuth, allow('teacher'), asyncRoute(async(req,res)=>{
+  const title=clean(req.body.title), startsAt=clean(req.body.startsAt), endsAt=clean(req.body.endsAt)||null;
+  const meetingUrl=clean(req.body.meetingUrl)||null;
+  if(title.length<3 || !startsAt || Number.isNaN(Date.parse(startsAt)) || (endsAt && (Number.isNaN(Date.parse(endsAt)) || Date.parse(endsAt)<=Date.parse(startsAt)))) return res.status(400).json({error:'تحقق من عنوان الحصة وتاريخ البداية والنهاية.'});
+  if(meetingUrl && !/^https:\/\//i.test(meetingUrl)) return res.status(400).json({error:'رابط الحصة يجب أن يبدأ بـ HTTPS.'});
+  const result=await pool.query(`INSERT INTO class_sessions(course_id,title,starts_at,ends_at,meeting_url,status)
+    SELECT id,$2,$3,$4,$5,'scheduled' FROM courses WHERE id=$1 AND teacher_id=$6 RETURNING *`,
+    [req.params.courseId,title,startsAt,endsAt,meetingUrl,req.auth.id]);
+  if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة أو لا تملك صلاحية إدارتها.'});
+  res.status(201).json({session:result.rows[0]});
+}));
+app.get('/api/sessions', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
+  let sql,params;
+  if(req.user.role==='teacher'){
+    sql=`SELECT cs.id,cs.title,cs.starts_at,cs.ends_at,cs.meeting_url,cs.status,c.title AS course_title
+      FROM class_sessions cs JOIN courses c ON c.id=cs.course_id WHERE c.teacher_id=$1 ORDER BY cs.starts_at LIMIT 100`;
+    params=[req.user.id];
+  } else if(req.user.role==='student'){
+    sql=`SELECT cs.id,cs.title,cs.starts_at,cs.ends_at,cs.meeting_url,cs.status,c.title AS course_title
+      FROM class_sessions cs JOIN courses c ON c.id=cs.course_id WHERE c.status='published' AND c.grade_level=$1 AND cs.status IN ('scheduled','live') ORDER BY cs.starts_at LIMIT 100`;
+    params=[req.user.grade_level||''];
+  } else if(req.user.role==='admin'){
+    sql=`SELECT cs.id,cs.title,cs.starts_at,cs.ends_at,cs.meeting_url,cs.status,c.title AS course_title
+      FROM class_sessions cs JOIN courses c ON c.id=cs.course_id ORDER BY cs.starts_at LIMIT 200`;
+    params=[];
+  } else { return res.status(403).json({error:'هذه الصفحة غير متاحة لهذا الحساب.'}); }
+  const result=await pool.query(sql,params);
+  res.json({sessions:result.rows});
+}));
+
 app.get('/api/admin/overview', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const result=await pool.query(`SELECT
   COUNT(*) FILTER(WHERE role='student')::int AS students,
@@ -296,8 +363,10 @@ app.post('/api/admin/announcements', requireDatabase, requireAuth, allow('admin'
   res.status(201).json({announcement:result.rows[0]});
 }));
 app.get('/api/announcements', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
-  const audience=req.user.role==='admin'?'all':req.user.role+'s';
-  const result=await pool.query("SELECT id,title,body,audience,created_at FROM announcements WHERE audience='all' OR audience=$1 ORDER BY created_at DESC LIMIT 50",[audience]);
+  const audience=req.user.role==='admin'?'all':req.user.role==='teacher'?'teachers':req.user.role==='student'?'students':'parents';
+  const result=req.user.role==='admin'
+    ? await pool.query("SELECT id,title,body,audience,created_at FROM announcements ORDER BY created_at DESC LIMIT 100")
+    : await pool.query("SELECT id,title,body,audience,created_at FROM announcements WHERE audience='all' OR audience=$1 ORDER BY created_at DESC LIMIT 50",[audience]);
   res.json({announcements:result.rows});
 }));
 
