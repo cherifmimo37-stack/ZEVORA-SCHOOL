@@ -51,7 +51,7 @@ function setAuthCookie(res, token) {
   res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
 }
 async function requireAuth(req, res, next) {
-  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ error: 'يرجى تسجيل الدخول.' });
   let decoded;
   try { decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' }); }
@@ -197,7 +197,8 @@ app.post('/api/teacher/courses/:courseId/lessons', requireDatabase, requireAuth,
 }));
 app.post('/api/teacher/courses/:courseId/assignments', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), instructions=clean(req.body.instructions), maxScore=Number(req.body.maxScore||20);
-  if(title.length<3 || title.length>180 || instructions.length>10000 || !Number.isFinite(maxScore) || maxScore<=0 || maxScore>100) return res.status(400).json({error:'تحقق من عنوان الواجب والتعليمات والدرجة القصوى (حتى 100).'});\n  if(req.body.dueAt && Number.isNaN(Date.parse(req.body.dueAt))) return res.status(400).json({error:'تاريخ آخر أجل غير صحيح.'});
+  if(title.length<3 || title.length>180 || instructions.length>10000 || !Number.isFinite(maxScore) || maxScore<=0 || maxScore>100) return res.status(400).json({error:'تحقق من عنوان الواجب والتعليمات والدرجة القصوى (حتى 100).'});
+  if(req.body.dueAt && Number.isNaN(Date.parse(req.body.dueAt))) return res.status(400).json({error:'تاريخ آخر أجل غير صحيح.'});
   const result=await pool.query(`INSERT INTO assignments(course_id,title,instructions,due_at,max_score,published)
   SELECT c.id,$2,$3,$4,$5,$6 FROM courses c WHERE c.id=$1 AND c.teacher_id=$7 RETURNING *`,
   [req.params.courseId,title,instructions,req.body.dueAt||null,maxScore,Boolean(req.body.published),req.user.id]);
