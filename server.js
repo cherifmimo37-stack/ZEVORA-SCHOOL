@@ -119,6 +119,17 @@ app.post('/api/auth/login', requireDatabase, authLimiter, asyncRoute(async (req,
   setAuthCookie(res, signToken(user));
   res.json({ user: safeUser(user) });
 }));
+app.post('/api/auth/change-password', requireDatabase, authLimiter, requireAuth, currentUser, asyncRoute(async(req,res)=>{
+  const currentPassword=req.body.currentPassword, newPassword=req.body.newPassword;
+  if(typeof currentPassword!=='string' || !validPassword(newPassword)) return res.status(400).json({error:'أدخل كلمة المرور الحالية وكلمة مرور جديدة لا تقل عن 10 أحرف.'});
+  if(!(await bcrypt.compare(currentPassword,req.user.password_hash))) return res.status(403).json({error:'كلمة المرور الحالية غير صحيحة.'});
+  if(currentPassword===newPassword) return res.status(400).json({error:'اختر كلمة مرور مختلفة عن الحالية.'});
+  const hash=await bcrypt.hash(newPassword,12);
+  await pool.query('UPDATE users SET password_hash=$1,updated_at=NOW() WHERE id=$2',[hash,req.auth.id]);
+  await pool.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id) VALUES($1,'password_changed','user',$1)",[req.auth.id]);
+  setAuthCookie(res,signToken(req.user));
+  res.json({ok:true,message:'تم تغيير كلمة المرور بنجاح.'});
+}));
 app.post('/api/auth/logout', (req,res) => { res.clearCookie('zs_session', { path:'/' }); res.json({ ok:true }); });
 app.get('/api/auth/me', requireDatabase, requireAuth, asyncRoute(async (req,res) => {
   const result = await pool.query('SELECT * FROM users WHERE id=$1 AND status=$2',[req.auth.id,'active']);
