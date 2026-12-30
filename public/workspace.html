@@ -47,6 +47,17 @@ async function adminView(){
  if(!all.users.length)addEmpty(users,'لا توجد حسابات بعد.');
  all.users.forEach(u=>{const r=row(users),m=node('div',null,'row-main');m.append(node('b',u.full_name),node('div',u.email+' · '+u.role+' · '+u.status,'muted'));r.append(m);if(u.role!=='admin'){const action=u.status==='active'?'suspended':'active';r.append(btn(action==='active'?'تفعيل':'إيقاف',async()=>{await api('/api/admin/users/'+u.id+'/status',{method:'PATCH',body:JSON.stringify({status:action})});note('تم تحديث حالة الحساب.');await load()},action==='active'?'':'danger'))}});
  const cl=card('🏫 إنشاء قسم دراسي');makeForm(cl,[{label:'اسم القسم',name:'name',placeholder:'مثلاً: الرابعة متوسط - فوج 1'},{label:'المستوى الدراسي',name:'gradeLevel',type:'select',options:GRADES.map(g=>({label:g,value:g}))},{label:'السنة الدراسية',name:'academicYear',value:'2026-2027'},{label:'عدد المقاعد',name:'capacity',type:'number',min:1,max:100,value:30}], 'إنشاء القسم',async(v,_,f)=>{await api('/api/admin/classrooms',{method:'POST',body:JSON.stringify(v)});note('تم إنشاء القسم الدراسي.');f.reset()});
+ const rooms=await api('/api/admin/classrooms'), students=await api('/api/admin/users?role=student&status=active'), roomCard=card('🏫 الأقسام وتسجيل التلاميذ',true);
+ if(!rooms.classrooms.length)addEmpty(roomCard,'لم يتم إنشاء أقسام بعد.');
+ for(const room of rooms.classrooms){
+  const section=node('div',null,'row-main');section.style.padding='12px 0';section.append(node('b',room.name),node('div',room.grade_level+' · '+room.academic_year+' · '+room.enrolled_count+'/'+room.capacity+' تلميذ','muted'));roomCard.append(section);
+  const roster=await api('/api/admin/classrooms/'+room.id+'/students');
+  if(roster.students.length){roster.students.forEach(student=>{const rr=row(roomCard),m=node('div',student.full_name+' · '+student.email,'row-main');rr.append(m,btn('إزالة',async()=>{await api('/api/admin/classrooms/'+room.id+'/enrollments/'+student.id,{method:'DELETE'});note('تم إخراج التلميذ من القسم.');await load()},'danger'))})}
+  else addEmpty(roomCard,'لا يوجد تلاميذ مسجلون في هذا القسم.');
+  const eligible=students.users.filter(st=>st.grade_level===room.grade_level&&!roster.students.some(en=>en.id===st.id));
+  if(room.status==='active'&&eligible.length){makeForm(roomCard,[{label:'إضافة تلميذ إلى '+room.name,name:'studentId',type:'select',options:eligible.map(st=>({label:st.full_name+' · '+st.email,value:st.id}))}],'تسجيل التلميذ',async(v,_,form)=>{await api('/api/admin/classrooms/'+room.id+'/enrollments',{method:'POST',body:JSON.stringify(v)});note('تم تسجيل التلميذ في القسم.');form.reset();await load()})}
+  else if(room.status==='active')addEmpty(roomCard,'لا يوجد تلاميذ نشطون غير مسجلين بهذا المستوى.');
+ }
  const an=card('📢 نشر إعلان مدرسي');makeForm(an,[{label:'عنوان الإعلان',name:'title'},{label:'نص الإعلان',name:'body',type:'textarea'},{label:'الفئة المستهدفة',name:'audience',type:'select',options:[{label:'الجميع',value:'all'},{label:'التلاميذ',value:'students'},{label:'الأساتذة',value:'teachers'},{label:'الأولياء',value:'parents'}]}],'نشر الإعلان',async(v,_,f)=>{await api('/api/admin/announcements',{method:'POST',body:JSON.stringify(v)});note('تم نشر الإعلان.');f.reset()});
  const anns=card('📣 سجل الإعلانات');await announcements(anns);
 }
