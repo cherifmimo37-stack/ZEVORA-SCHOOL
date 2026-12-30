@@ -136,7 +136,7 @@ app.post('/api/setup/administrator', requireDatabase, authLimiter, asyncRoute(as
 app.get('/api/courses', requireDatabase, requireAuth, currentUser, asyncRoute(async (req,res) => {
   const params = [];
   let where = "c.status='published'";
-  if (req.user.role === 'teacher') { params.push(req.user.id); where += ' AND c.teacher_id=$1'; }
+  if (req.user.role === 'teacher') { where = 'c.teacher_id=$1'; params.push(req.user.id); }
   if (req.user.role === 'student') { params.push(req.user.grade_level || ''); where += ' AND c.grade_level=$1'; }
   const result = await pool.query(`SELECT c.id,c.title,c.description,c.grade_level,c.created_at,u.full_name AS teacher_name,s.name AS subject_name,s.icon AS subject_icon FROM courses c JOIN users u ON u.id=c.teacher_id LEFT JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.created_at DESC`,params);
   res.json({courses:result.rows});
@@ -146,6 +146,13 @@ app.post('/api/teacher/courses', requireDatabase, requireAuth, allow('teacher'),
   if(title.length<3 || title.length>180 || !grade) return res.status(400).json({error:'أدخل عنوان الدورة والمستوى الدراسي.'});
   const result=await pool.query('INSERT INTO courses(title,description,subject_id,teacher_id,grade_level) VALUES($1,$2,$3,$4,$5) RETURNING *',[title,description,subjectId,req.user.id,grade]);
   res.status(201).json({course:result.rows[0]});
+}));
+app.patch('/api/teacher/courses/:courseId/status', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
+  const status=clean(req.body.status);
+  if(!['draft','published','archived'].includes(status)) return res.status(400).json({error:'حالة الدورة غير صالحة.'});
+  const result=await pool.query('UPDATE courses SET status=$1 WHERE id=$2 AND teacher_id=$3 RETURNING id,title,status',[status,req.params.courseId,req.user.id]);
+  if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة.'});
+  res.json({course:result.rows[0]});
 }));
 app.post('/api/teacher/courses/:courseId/lessons', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), summary=clean(req.body.summary);
