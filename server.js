@@ -1,0 +1,240 @@
+require('dotenv').config();
+const express = require('express');
+const path = require('path');
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const cookieParser = require('cookie-parser');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const { Pool } = require('pg');
+
+const app = express();
+const PORT = Number(process.env.PORT || 10000);
+const JWT_SECRET = process.env.JWT_SECRET || '';
+const isProduction = process.env.NODE_ENV === 'production';
+const pool = process.env.DATABASE_URL ? new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: isProduction ? { rejectUnauthorized: false } : undefined,
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+}) : null;
+
+app.disable('x-powered-by');
+app.use(helmet({ contentSecurityPolicy: false }));
+app.use(express.json({ limit: '1mb' }));
+app.use(cookieParser());
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/assets', express.static(path.join(__dirname, 'assets'), { maxAge: '7d' }));
+
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false });
+const clean = value => String(value ?? '').trim();
+const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
+const validPassword = value => typeof value === 'string' && value.length >= 10;
+const safeUser = row => ({ id: row.id, fullName: row.full_name, email: row.email, phone: row.phone, role: row.role, status: row.status, gradeLevel: row.grade_level, createdAt: row.created_at });
+
+function requireDatabase(req, res, next) {
+  if (!pool) return res.status(503).json({ error: 'قاعدة البيانات غير مهيأة. أضف DATABASE_URL.' });
+  next();
+}
+function signToken(user) {
+  if (JWT_SECRET.length < 32) throw new Error('JWT_SECRET must contain at least 32 characters');
+  return jwt.sign({ sub: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d', issuer: 'zevora-school' });
+}
+function setAuthCookie(res, token) {
+  res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
+}
+function requireAuth(req, res, next) {
+  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!token) return res.status(401).json({ error: 'يرجى تسجيل الدخول.' });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' });
+    req.auth = { id: decoded.sub, role: decoded.role };
+    next();
+  } catch { return res.status(401).json({ error: 'انتهت الجلسة. سجل الدخول من جديد.' }); }
+}
+const allow = (...roles) => (req, res, next) => roles.includes(req.auth.role) ? next() : res.status(403).json({ error: 'ليست لديك صلاحية لهذا الإجراء.' });
+async function currentUser(req, res, next) {
+  try {
+    const result = await pool.query('SELECT * FROM users WHERE id=$1', [req.auth.id]);
+    if (!result.rowCount || result.rows[0].status !== 'active') return res.status(401).json({ error: 'الحساب غير متاح.' });
+    req.user = result.rows[0]; next();
+  } catch (error) { next(error); }
+}
+const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+app.get('/api/health', asyncRoute(async (req, res) => {
+  let database = 'not_configured';
+  if (pool) { await pool.query('SELECT 1'); database = 'connected'; }
+  res.json({ ok: true, app: 'ZEVORA SCHOOL', database, time: new Date().toISOString() });
+}));
+app.get('/api/catalog', (req, res) => res.json({
+  grades: ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'],
+  roles: [{ id:'student',label:'تلميذ'},{id:'teacher',label:'أستاذ'},{id:'parent',label:'ولي'}]
+}));
+
+app.post('/api/auth/register', requireDatabase, authLimiter, asyncRoute(async (req, res) => {
+  const fullName = clean(req.body.fullName), email = clean(req.body.email).toLowerCase();
+  const phone = clean(req.body.phone) || null, password = req.body.password;
+  const role = clean(req.body.role), gradeLevel = clean(req.body.gradeLevel) || null;
+  if (fullName.length < 3 || fullName.length > 120) return res.status(400).json({ error: 'الاسم يجب أن يكون بين 3 و120 حرفاً.' });
+  if (!validEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صحيح.' });
+  if (!validPassword(password)) return res.status(400).json({ error: 'كلمة المرور يجب ألا تقل عن 10 أحرف.' });
+  if (!['student','teacher','parent'].includes(role)) return res.status(400).json({ error: 'نوع الحساب غير مسموح.' });
+  const hash = await bcrypt.hash(password, 12);
+  const status = role === 'teacher' ? 'pending' : 'active';
+  try {
+    const result = await pool.query(
+      'INSERT INTO users(full_name,email,phone,password_hash,role,status,grade_level) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+      [fullName,email,phone,hash,role,status,role === 'student' ? gradeLevel : null]
+    );
+    const user = result.rows[0];
+    if (status === 'active') setAuthCookie(res, signToken(user));
+    res.status(201).json({ user: safeUser(user), message: status === 'pending' ? 'تم استلام طلب الأستاذ، وسيتم تفعيله بعد مراجعة الإدارة.' : 'تم إنشاء الحساب بنجاح.' });
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ error: 'هذا البريد مسجل من قبل.' });
+    throw error;
+  }
+}));
+app.post('/api/auth/login', requireDatabase, authLimiter, asyncRoute(async (req, res) => {
+  const email = clean(req.body.email).toLowerCase(), password = req.body.password;
+  if (!validEmail(email) || typeof password !== 'string') return res.status(400).json({ error: 'أدخل البريد وكلمة المرور بشكل صحيح.' });
+  const result = await pool.query('SELECT * FROM users WHERE email=$1', [email]);
+  const user = result.rows[0];
+  if (!user || !(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ error: 'بيانات الدخول غير صحيحة.' });
+  if (user.status === 'pending') return res.status(403).json({ error: 'حسابك قيد مراجعة الإدارة.' });
+  if (user.status !== 'active') return res.status(403).json({ error: 'هذا الحساب موقوف أو غير مفعل.' });
+  setAuthCookie(res, signToken(user));
+  res.json({ user: safeUser(user) });
+}));
+app.post('/api/auth/logout', (req,res) => { res.clearCookie('zs_session', { path:'/' }); res.json({ ok:true }); });
+app.get('/api/auth/me', requireDatabase, requireAuth, asyncRoute(async (req,res) => {
+  const result = await pool.query('SELECT * FROM users WHERE id=$1 AND status=$2',[req.auth.id,'active']);
+  if (!result.rowCount) return res.status(401).json({ error:'الحساب غير متاح.' });
+  res.json({ user:safeUser(result.rows[0]) });
+}));
+
+// One-time bootstrap: succeeds only while no administrator exists.
+app.post('/api/setup/administrator', requireDatabase, authLimiter, asyncRoute(async (req,res) => {
+  const setupKey = process.env.ADMIN_SETUP_KEY;
+  if (!setupKey || setupKey.length < 20 || !crypto.timingSafeEqual(Buffer.from(clean(req.body.setupKey)), Buffer.from(setupKey))) {
+    return res.status(403).json({ error:'مفتاح التهيئة غير صحيح.' });
+  }
+  const count = await pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role='admin'");
+  if (count.rows[0].count > 0) return res.status(409).json({ error:'تم إنشاء مدير بالفعل. استخدم لوحة الإدارة.' });
+  const fullName=clean(req.body.fullName), email=clean(req.body.email).toLowerCase(), password=req.body.password;
+  if (fullName.length<3 || !validEmail(email) || !validPassword(password)) return res.status(400).json({error:'تحقق من الاسم والبريد وكلمة المرور (10 أحرف على الأقل).'});
+  const hash=await bcrypt.hash(password,12);
+  const result=await pool.query("INSERT INTO users(full_name,email,password_hash,role,status) VALUES($1,$2,$3,'admin','active') RETURNING *",[fullName,email,hash]);
+  setAuthCookie(res,signToken(result.rows[0]));
+  res.status(201).json({user:safeUser(result.rows[0]),message:'تم إنشاء حساب المدير الأول.'});
+}));
+
+app.get('/api/courses', requireDatabase, requireAuth, currentUser, asyncRoute(async (req,res) => {
+  const params = [];
+  let where = "c.status='published'";
+  if (req.user.role === 'teacher') { params.push(req.user.id); where += ' AND c.teacher_id=$1'; }
+  if (req.user.role === 'student') { params.push(req.user.grade_level || ''); where += ' AND c.grade_level=$1'; }
+  const result = await pool.query(`SELECT c.id,c.title,c.description,c.grade_level,c.created_at,u.full_name AS teacher_name,s.name AS subject_name,s.icon AS subject_icon FROM courses c JOIN users u ON u.id=c.teacher_id LEFT JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.created_at DESC`,params);
+  res.json({courses:result.rows});
+}));
+app.post('/api/teacher/courses', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
+  const title=clean(req.body.title), description=clean(req.body.description), grade=clean(req.body.gradeLevel), subjectId=clean(req.body.subjectId)||null;
+  if(title.length<3 || title.length>180 || !grade) return res.status(400).json({error:'أدخل عنوان الدورة والمستوى الدراسي.'});
+  const result=await pool.query('INSERT INTO courses(title,description,subject_id,teacher_id,grade_level) VALUES($1,$2,$3,$4,$5) RETURNING *',[title,description,subjectId,req.user.id,grade]);
+  res.status(201).json({course:result.rows[0]});
+}));
+app.post('/api/teacher/courses/:courseId/lessons', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
+  const title=clean(req.body.title), summary=clean(req.body.summary);
+  if(title.length<3) return res.status(400).json({error:'عنوان الدرس مطلوب.'});
+  const result=await pool.query(`INSERT INTO lessons(course_id,title,summary,video_url,resource_url,sort_order,published)
+  SELECT c.id,$2,$3,$4,$5,$6,$7 FROM courses c WHERE c.id=$1 AND c.teacher_id=$8 RETURNING *`,
+  [req.params.courseId,title,summary,req.body.videoUrl||null,req.body.resourceUrl||null,Number(req.body.sortOrder)||0,Boolean(req.body.published),req.user.id]);
+  if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة أو لا تملك صلاحية تعديلها.'});
+  res.status(201).json({lesson:result.rows[0]});
+}));
+app.post('/api/teacher/courses/:courseId/assignments', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
+  const title=clean(req.body.title), instructions=clean(req.body.instructions), maxScore=Number(req.body.maxScore||20);
+  if(title.length<3 || !Number.isFinite(maxScore) || maxScore<=0 || maxScore>1000) return res.status(400).json({error:'تحقق من عنوان الواجب والدرجة القصوى.'});
+  const result=await pool.query(`INSERT INTO assignments(course_id,title,instructions,due_at,max_score,published)
+  SELECT c.id,$2,$3,$4,$5,$6 FROM courses c WHERE c.id=$1 AND c.teacher_id=$7 RETURNING *`,
+  [req.params.courseId,title,instructions,req.body.dueAt||null,maxScore,Boolean(req.body.published),req.user.id]);
+  if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة أو لا تملك صلاحية تعديلها.'});
+  res.status(201).json({assignment:result.rows[0]});
+}));
+app.get('/api/student/assignments', requireDatabase, requireAuth, allow('student'), currentUser, asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT a.id,a.title,a.instructions,a.due_at,a.max_score,c.title AS course_title,s.name AS subject_name,
+  sub.id AS submission_id,sub.score,sub.feedback,sub.submitted_at
+  FROM assignments a JOIN courses c ON c.id=a.course_id LEFT JOIN subjects s ON s.id=c.subject_id
+  LEFT JOIN submissions sub ON sub.assignment_id=a.id AND sub.student_id=$1
+  WHERE a.published=TRUE AND c.status='published' AND c.grade_level=$2 ORDER BY a.due_at NULLS LAST`,[req.user.id,req.user.grade_level||'']);
+  res.json({assignments:result.rows});
+}));
+app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requireAuth, allow('student'), currentUser, asyncRoute(async(req,res)=>{
+  const answer=clean(req.body.answer);
+  if(answer.length<1 || answer.length>20000) return res.status(400).json({error:'اكتب إجابتك (حتى 20 ألف حرف).'});
+  const result=await pool.query(`INSERT INTO submissions(assignment_id,student_id,answer_text)
+  SELECT a.id,$2,$3 FROM assignments a JOIN courses c ON c.id=a.course_id
+  WHERE a.id=$1 AND a.published=TRUE AND c.grade_level=$4
+  ON CONFLICT(assignment_id,student_id) DO UPDATE SET answer_text=EXCLUDED.answer_text,submitted_at=NOW()
+  RETURNING id,assignment_id,submitted_at`,[req.params.assignmentId,req.user.id,answer,req.user.grade_level||'']);
+  if(!result.rowCount) return res.status(404).json({error:'الواجب غير موجود أو غير متاح.'});
+  res.status(201).json({submission:result.rows[0]});
+}));
+
+app.get('/api/admin/overview', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT
+  COUNT(*) FILTER(WHERE role='student')::int AS students,
+  COUNT(*) FILTER(WHERE role='teacher')::int AS teachers,
+  COUNT(*) FILTER(WHERE role='teacher' AND status='pending')::int AS pending_teachers,
+  COUNT(*) FILTER(WHERE role='parent')::int AS parents
+  FROM users`);
+  const courses=await pool.query("SELECT COUNT(*)::int AS total FROM courses");
+  const classes=await pool.query("SELECT COUNT(*)::int AS total FROM classrooms WHERE status='active'");
+  res.json({users:result.rows[0],courses:courses.rows[0].total,classrooms:classes.rows[0].total});
+}));
+app.get('/api/admin/users', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const role=['student','teacher','parent','admin'].includes(req.query.role)?req.query.role:null;
+  const status=['pending','active','suspended','rejected'].includes(req.query.status)?req.query.status:null;
+  const result=await pool.query('SELECT id,full_name,email,phone,role,status,grade_level,created_at FROM users WHERE ($1::text IS NULL OR role=$1) AND ($2::text IS NULL OR status=$2) ORDER BY created_at DESC LIMIT 200',[role,status]);
+  res.json({users:result.rows});
+}));
+app.patch('/api/admin/users/:userId/status', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const status=clean(req.body.status);
+  if(!['active','suspended','rejected'].includes(status)) return res.status(400).json({error:'حالة الحساب غير صالحة.'});
+  const result=await pool.query("UPDATE users SET status=$1,updated_at=NOW() WHERE id=$2 AND role<>'admin' RETURNING id,full_name,email,role,status",[status,req.params.userId]);
+  if(!result.rowCount) return res.status(404).json({error:'المستخدم غير موجود.'});
+  await pool.query('INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5)',[req.auth.id,'user_status_changed','user',req.params.userId,JSON.stringify({status})]);
+  res.json({user:result.rows[0]});
+}));
+app.post('/api/admin/classrooms', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const name=clean(req.body.name), grade=clean(req.body.gradeLevel), year=clean(req.body.academicYear)||String(new Date().getFullYear());
+  const capacity=Number(req.body.capacity||30);
+  if(name.length<2 || !grade || !Number.isInteger(capacity) || capacity<1 || capacity>100) return res.status(400).json({error:'تحقق من اسم القسم والمستوى والسعة.'});
+  const result=await pool.query('INSERT INTO classrooms(name,grade_level,academic_year,capacity) VALUES($1,$2,$3,$4) RETURNING *',[name,grade,year,capacity]);
+  res.status(201).json({classroom:result.rows[0]});
+}));
+app.post('/api/admin/announcements', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const title=clean(req.body.title), body=clean(req.body.body), audience=clean(req.body.audience||'all');
+  if(title.length<3 || body.length<3 || !['all','students','teachers','parents'].includes(audience)) return res.status(400).json({error:'تحقق من الإعلان والفئة المستهدفة.'});
+  const result=await pool.query('INSERT INTO announcements(title,body,audience,created_by) VALUES($1,$2,$3,$4) RETURNING *',[title,body,audience,req.auth.id]);
+  res.status(201).json({announcement:result.rows[0]});
+}));
+app.get('/api/announcements', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
+  const audience=req.user.role==='admin'?'all':req.user.role+'s';
+  const result=await pool.query("SELECT id,title,body,audience,created_at FROM announcements WHERE audience='all' OR audience=$1 ORDER BY created_at DESC LIMIT 50",[audience]);
+  res.json({announcements:result.rows});
+}));
+
+app.get('*', (req,res) => res.sendFile(path.join(__dirname,'public','index.html')));
+app.use((err,req,res,next)=>{
+  console.error('Request error:',err.message);
+  if(res.headersSent) return next(err);
+  const status=err.status||500;
+  res.status(status).json({error: isProduction && status===500 ? 'حدث خطأ داخلي. حاول لاحقاً.' : err.message || 'حدث خطأ غير متوقع.'});
+});
+const server = app.listen(PORT,()=>console.log(`ZEVORA SCHOOL listening on ${PORT}`));
+async function shutdown(){ server.close(async()=>{ if(pool) await pool.end(); process.exit(0); }); }
+process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
+module.exports = { app, validEmail, validPassword };
