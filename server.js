@@ -162,21 +162,29 @@ app.get('/api/courses', requireDatabase, requireAuth, currentUser, asyncRoute(as
   const params = [];
   let where = "c.status='published'";
   if (req.user.role === 'teacher') { where = 'c.teacher_id=$1'; params.push(req.user.id); }
-  if (req.user.role === 'student') { params.push(req.user.grade_level || ''); where += ' AND c.grade_level=$1'; }
+  if (req.user.role === 'student') { params.push(req.user.grade_level || '',req.user.id); where += ' AND c.grade_level=$1 AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$2))'; }
   const result = await pool.query(`SELECT c.id,c.title,c.description,c.grade_level,c.created_at,u.full_name AS teacher_name,s.name AS subject_name,s.icon AS subject_icon FROM courses c JOIN users u ON u.id=c.teacher_id LEFT JOIN subjects s ON s.id=c.subject_id WHERE ${where} ORDER BY c.created_at DESC`,params);
   res.json({courses:result.rows});
 }));
 app.get('/api/courses/:courseId/lessons', requireDatabase, requireAuth, currentUser, asyncRoute(async(req,res)=>{
   const result=await pool.query(`SELECT l.id,l.title,l.summary,l.video_url,l.resource_url,l.sort_order
   FROM lessons l JOIN courses c ON c.id=l.course_id
-  WHERE c.id=$1 AND ((c.teacher_id=$2 AND $3='teacher') OR $3='admin' OR (c.status='published' AND l.published=TRUE AND c.grade_level=$4))
+  WHERE c.id=$1 AND ((c.teacher_id=$2 AND $3='teacher') OR $3='admin' OR (c.status='published' AND l.published=TRUE AND c.grade_level=$4 AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$2))))
   ORDER BY l.sort_order,l.created_at`,[req.params.courseId,req.user.id,req.user.role,req.user.grade_level||'']);
   res.json({lessons:result.rows});
 }));
+app.get('/api/teacher/classrooms', requireDatabase, requireAuth, allow('teacher'), asyncRoute(async(req,res)=>{
+  const result=await pool.query("SELECT id,name,grade_level,academic_year FROM classrooms WHERE status='active' ORDER BY grade_level,name");
+  res.json({classrooms:result.rows});
+}));
 app.post('/api/teacher/courses', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
-  const title=clean(req.body.title), description=clean(req.body.description), grade=clean(req.body.gradeLevel), subjectId=clean(req.body.subjectId)||null;
-  if(title.length<3 || title.length>180 || !VALID_GRADES.includes(grade)) return res.status(400).json({error:'أدخل عنوان الدورة واختر مستوى دراسياً صحيحاً.'});
-  const result=await pool.query('INSERT INTO courses(title,description,subject_id,teacher_id,grade_level) VALUES($1,$2,$3,$4,$5) RETURNING *',[title,description,subjectId,req.user.id,grade]);
+  const title=clean(req.body.title), description=clean(req.body.description), grade=clean(req.body.gradeLevel), subjectId=clean(req.body.subjectId)||null, classroomId=clean(req.body.classroomId)||null;
+  if(title.length<3 || title.length>180 || description.length>10000 || !VALID_GRADES.includes(grade)) return res.status(400).json({error:'أدخل عنوان الدورة واختر مستوى دراسياً صحيحاً.'});
+  if(classroomId){
+    const classroom=await pool.query("SELECT id FROM classrooms WHERE id=$1 AND grade_level=$2 AND status='active'",[classroomId,grade]);
+    if(!classroom.rowCount)return res.status(400).json({error:'القسم المحدد غير نشط أو لا يطابق المستوى الدراسي.'});
+  }
+  const result=await pool.query('INSERT INTO courses(title,description,subject_id,teacher_id,grade_level,classroom_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING *',[title,description,subjectId,req.user.id,grade,classroomId]);
   res.status(201).json({course:result.rows[0]});
 }));
 app.patch('/api/teacher/courses/:courseId/status', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
@@ -210,7 +218,7 @@ app.get('/api/student/assignments', requireDatabase, requireAuth, allow('student
   sub.id AS submission_id,sub.score,sub.feedback,sub.submitted_at
   FROM assignments a JOIN courses c ON c.id=a.course_id LEFT JOIN subjects s ON s.id=c.subject_id
   LEFT JOIN submissions sub ON sub.assignment_id=a.id AND sub.student_id=$1
-  WHERE a.published=TRUE AND c.status='published' AND c.grade_level=$2 ORDER BY a.due_at NULLS LAST`,[req.user.id,req.user.grade_level||'']);
+  WHERE a.published=TRUE AND c.status='published' AND c.grade_level=$2 AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$1)) ORDER BY a.due_at NULLS LAST`,[req.user.id,req.user.grade_level||'']);
   res.json({assignments:result.rows});
 }));
 app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requireAuth, allow('student'), currentUser, asyncRoute(async(req,res)=>{
@@ -218,12 +226,12 @@ app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requi
   if(answer.length<1 || answer.length>20000) return res.status(400).json({error:'اكتب إجابتك (حتى 20 ألف حرف).'});
   const result=await pool.query(`INSERT INTO submissions(assignment_id,student_id,answer_text)
   SELECT a.id,$2,$3 FROM assignments a JOIN courses c ON c.id=a.course_id
-  WHERE a.id=$1 AND a.published=TRUE AND c.status='published' AND c.grade_level=$4
+  WHERE a.id=$1 AND a.published=TRUE AND c.status='published' AND c.grade_level=$4 AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$2))
   ON CONFLICT(assignment_id,student_id) DO UPDATE SET answer_text=EXCLUDED.answer_text,submitted_at=NOW()
   WHERE submissions.graded_at IS NULL
   RETURNING id,assignment_id,submitted_at`,[req.params.assignmentId,req.user.id,answer,req.user.grade_level||'']);
   if(!result.rowCount){
-    const graded=await pool.query(`SELECT sub.graded_at FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND sub.student_id=$2 AND a.published=TRUE AND c.status='published' AND c.grade_level=$3`,[req.params.assignmentId,req.user.id,req.user.grade_level||'']);
+    const graded=await pool.query(`SELECT sub.graded_at FROM submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN courses c ON c.id=a.course_id WHERE a.id=$1 AND sub.student_id=$2 AND a.published=TRUE AND c.status='published' AND c.grade_level=$3 AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$2))`,[req.params.assignmentId,req.user.id,req.user.grade_level||'']);
     if(graded.rowCount && graded.rows[0].graded_at) return res.status(409).json({error:'تم تصحيح هذا الواجب. لا يمكن تعديل الإجابة بعد التصحيح.'});
     return res.status(404).json({error:'الواجب غير موجود أو غير متاح.'});
   }
@@ -303,8 +311,8 @@ app.patch('/api/student/parent-requests/:requestId', requireDatabase, requireAut
 }));
 app.get('/api/parent/children', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
   const result=await pool.query(`SELECT u.id,u.full_name,u.grade_level,
-  (SELECT COUNT(*)::int FROM assignments a JOIN courses c ON c.id=a.course_id WHERE a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level) AS available_assignments,
-  (SELECT COUNT(*)::int FROM submissions s JOIN assignments a ON a.id=s.assignment_id JOIN courses c ON c.id=a.course_id WHERE s.student_id=u.id AND a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level) AS submitted_assignments
+  (SELECT COUNT(*)::int FROM assignments a JOIN courses c ON c.id=a.course_id WHERE a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=u.id))) AS available_assignments,
+  (SELECT COUNT(*)::int FROM submissions s JOIN assignments a ON a.id=s.assignment_id JOIN courses c ON c.id=a.course_id WHERE s.student_id=u.id AND a.published=TRUE AND c.status='published' AND c.grade_level=u.grade_level AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=u.id))) AS submitted_assignments
   FROM parent_student ps JOIN users u ON u.id=ps.student_id WHERE ps.parent_id=$1 ORDER BY u.full_name`,[req.auth.id]);
   res.json({children:result.rows});
 }));
@@ -367,8 +375,8 @@ app.get('/api/sessions', requireDatabase, requireAuth, currentUser, asyncRoute(a
     params=[req.user.id];
   } else if(req.user.role==='student'){
     sql=`SELECT cs.id,cs.title,cs.starts_at,cs.ends_at,cs.meeting_url,cs.status,c.title AS course_title
-      FROM class_sessions cs JOIN courses c ON c.id=cs.course_id WHERE c.status='published' AND c.grade_level=$1 AND cs.status IN ('scheduled','live') ORDER BY cs.starts_at LIMIT 100`;
-    params=[req.user.grade_level||''];
+      FROM class_sessions cs JOIN courses c ON c.id=cs.course_id WHERE c.status='published' AND c.grade_level=$1 AND cs.status IN ('scheduled','live') AND (c.classroom_id IS NULL OR EXISTS (SELECT 1 FROM enrollments e WHERE e.classroom_id=c.classroom_id AND e.student_id=$2)) ORDER BY cs.starts_at LIMIT 100`;
+    params=[req.user.grade_level||'',req.user.id];
   } else if(req.user.role==='admin'){
     sql=`SELECT cs.id,cs.title,cs.starts_at,cs.ends_at,cs.meeting_url,cs.status,c.title AS course_title
       FROM class_sessions cs JOIN courses c ON c.id=cs.course_id ORDER BY cs.starts_at LIMIT 200`;
