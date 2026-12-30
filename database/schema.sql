@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   role VARCHAR(20) NOT NULL CHECK (role IN ('admin','teacher','student','parent')),
   status VARCHAR(20) NOT NULL DEFAULT 'active' CHECK (status IN ('pending','active','suspended','rejected')),
   grade_level VARCHAR(40),
+  parent_link_code VARCHAR(12) UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -128,3 +129,14 @@ INSERT INTO subjects(name,icon,color) VALUES
  ('الرياضيات','➗','green'),('اللغة العربية','📖','rose'),('العلوم الطبيعية','🧪','blue'),
  ('اللغة الفرنسية','🇫🇷','purple'),('اللغة الإنجليزية','🔤','orange'),('الفيزياء','⚗️','cyan')
 ON CONFLICT(name) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS parent_link_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  parent_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ,
+  UNIQUE(parent_id,student_id)
+);
+CREATE INDEX IF NOT EXISTS parent_link_student_status_idx ON parent_link_requests(student_id,status);
