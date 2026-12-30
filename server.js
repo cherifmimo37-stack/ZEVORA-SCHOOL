@@ -118,7 +118,9 @@ app.get('/api/auth/me', requireDatabase, requireAuth, asyncRoute(async (req,res)
 // One-time bootstrap: succeeds only while no administrator exists.
 app.post('/api/setup/administrator', requireDatabase, authLimiter, asyncRoute(async (req,res) => {
   const setupKey = process.env.ADMIN_SETUP_KEY;
-  if (!setupKey || setupKey.length < 20 || !crypto.timingSafeEqual(Buffer.from(clean(req.body.setupKey)), Buffer.from(setupKey))) {
+  const suppliedKey = Buffer.from(clean(req.body.setupKey));
+  const expectedKey = Buffer.from(setupKey || '');
+  if (!setupKey || setupKey.length < 20 || suppliedKey.length !== expectedKey.length || !crypto.timingSafeEqual(suppliedKey, expectedKey)) {
     return res.status(403).json({ error:'مفتاح التهيئة غير صحيح.' });
   }
   const count = await pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role='admin'");
