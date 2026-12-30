@@ -199,6 +199,57 @@ app.post('/api/student/assignments/:assignmentId/submit', requireDatabase, requi
   res.status(201).json({submission:result.rows[0]});
 }));
 
+// Parent-child access is granted only after the student explicitly approves the request.
+app.get('/api/student/parent-code', requireDatabase, requireAuth, allow('student'), asyncRoute(async(req,res)=>{
+  let result=await pool.query('SELECT parent_link_code FROM users WHERE id=$1',[req.auth.id]);
+  let code=result.rows[0]?.parent_link_code;
+  if(!code){
+    for(let attempt=0;attempt<5 && !code;attempt++){
+      const candidate=crypto.randomBytes(4).toString('hex').toUpperCase();
+      try{const saved=await pool.query('UPDATE users SET parent_link_code=$1 WHERE id=$2 AND parent_link_code IS NULL RETURNING parent_link_code',[candidate,req.auth.id]);code=saved.rows[0]?.parent_link_code;if(!code){const again=await pool.query('SELECT parent_link_code FROM users WHERE id=$1',[req.auth.id]);code=again.rows[0]?.parent_link_code;}}catch(e){if(e.code!=='23505')throw e;}
+    }
+  }
+  if(!code)return res.status(503).json({error:'تعذر إنشاء رمز الربط. حاول مجدداً.'});
+  res.json({code});
+}));
+app.post('/api/parent/link-requests', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
+  const code=clean(req.body.code).toUpperCase();
+  if(!/^[A-F0-9]{8}$/.test(code))return res.status(400).json({error:'رمز الربط غير صالح.'});
+  const found=await pool.query("SELECT id FROM users WHERE parent_link_code=$1 AND role='student' AND status='active'",[code]);
+  if(!found.rowCount)return res.status(404).json({error:'لم يتم العثور على تلميذ بهذا الرمز.'});
+  const studentId=found.rows[0].id;
+  if(studentId===req.auth.id)return res.status(400).json({error:'لا يمكن ربط الحساب بنفسه.'});
+  const linked=await pool.query('SELECT 1 FROM parent_student WHERE parent_id=$1 AND student_id=$2',[req.auth.id,studentId]);
+  if(linked.rowCount)return res.status(409).json({error:'هذا التلميذ مرتبط بحسابك بالفعل.'});
+  await pool.query("INSERT INTO parent_link_requests(parent_id,student_id,status) VALUES($1,$2,'pending') ON CONFLICT(parent_id,student_id) DO UPDATE SET status=CASE WHEN parent_link_requests.status='rejected' THEN 'pending' ELSE parent_link_requests.status END,created_at=NOW()",[req.auth.id,studentId]);
+  res.status(201).json({message:'أرسلنا طلب الربط. يجب أن يوافق التلميذ من حسابه.'});
+}));
+app.get('/api/student/parent-requests', requireDatabase, requireAuth, allow('student'), asyncRoute(async(req,res)=>{
+  const result=await pool.query("SELECT r.id,r.status,r.created_at,u.full_name AS parent_name,u.email AS parent_email FROM parent_link_requests r JOIN users u ON u.id=r.parent_id WHERE r.student_id=$1 AND r.status='pending' ORDER BY r.created_at DESC",[req.auth.id]);
+  res.json({requests:result.rows});
+}));
+app.patch('/api/student/parent-requests/:requestId', requireDatabase, requireAuth, allow('student'), asyncRoute(async(req,res)=>{
+  const decision=clean(req.body.decision);
+  if(!['approve','reject'].includes(decision))return res.status(400).json({error:'القرار غير صالح.'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const found=await client.query("SELECT id,parent_id,student_id FROM parent_link_requests WHERE id=$1 AND student_id=$2 AND status='pending' FOR UPDATE",[req.params.requestId,req.auth.id]);
+    if(!found.rowCount){await client.query('ROLLBACK');return res.status(404).json({error:'طلب الربط غير موجود أو تمت مراجعته.'});}
+    const request=found.rows[0], status=decision==='approve'?'approved':'rejected';
+    await client.query('UPDATE parent_link_requests SET status=$1,reviewed_at=NOW() WHERE id=$2',[status,request.id]);
+    if(decision==='approve')await client.query('INSERT INTO parent_student(parent_id,student_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[request.parent_id,request.student_id]);
+    await client.query('COMMIT');
+    res.json({status,message:decision==='approve'?'تمت الموافقة وربط حساب الولي.':'تم رفض طلب الربط.'});
+  }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
+app.get('/api/parent/children', requireDatabase, requireAuth, allow('parent'), asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT u.id,u.full_name,u.grade_level,
+  (SELECT COUNT(*)::int FROM assignments a JOIN courses c ON c.id=a.course_id WHERE a.published=TRUE AND c.grade_level=u.grade_level) AS available_assignments,
+  (SELECT COUNT(*)::int FROM submissions s JOIN assignments a ON a.id=s.assignment_id JOIN courses c ON c.id=a.course_id WHERE s.student_id=u.id AND c.grade_level=u.grade_level) AS submitted_assignments
+  FROM parent_student ps JOIN users u ON u.id=ps.student_id WHERE ps.parent_id=$1 ORDER BY u.full_name`,[req.auth.id]);
+  res.json({children:result.rows});
+}));
 app.get('/api/admin/overview', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const result=await pool.query(`SELECT
   COUNT(*) FILTER(WHERE role='student')::int AS students,
