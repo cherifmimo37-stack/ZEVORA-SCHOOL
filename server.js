@@ -34,6 +34,8 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHea
 const clean = value => String(value ?? '').trim();
 const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
 const validPassword = value => typeof value === 'string' && value.length >= 10;
+const VALID_GRADES = ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'];
+const validHttpsUrl = value => { if (!value) return true; try { return new URL(value).protocol === 'https:'; } catch { return false; } };
 const safeUser = row => ({ id: row.id, fullName: row.full_name, email: row.email, phone: row.phone, role: row.role, status: row.status, gradeLevel: row.grade_level, createdAt: row.created_at });
 
 function requireDatabase(req, res, next) {
@@ -89,6 +91,7 @@ app.post('/api/auth/register', requireDatabase, authLimiter, asyncRoute(async (r
   if (!validEmail(email)) return res.status(400).json({ error: 'البريد الإلكتروني غير صحيح.' });
   if (!validPassword(password)) return res.status(400).json({ error: 'كلمة المرور يجب ألا تقل عن 10 أحرف.' });
   if (!['student','teacher','parent'].includes(role)) return res.status(400).json({ error: 'نوع الحساب غير مسموح.' });
+  if (role === 'student' && !VALID_GRADES.includes(gradeLevel)) return res.status(400).json({ error: 'اختر مستوى دراسياً صحيحاً.' });
   const hash = await bcrypt.hash(password, 12);
   const status = role === 'teacher' ? 'pending' : 'active';
   try {
@@ -157,7 +160,7 @@ app.get('/api/courses/:courseId/lessons', requireDatabase, requireAuth, currentU
 }));
 app.post('/api/teacher/courses', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), description=clean(req.body.description), grade=clean(req.body.gradeLevel), subjectId=clean(req.body.subjectId)||null;
-  if(title.length<3 || title.length>180 || !grade) return res.status(400).json({error:'أدخل عنوان الدورة والمستوى الدراسي.'});
+  if(title.length<3 || title.length>180 || !VALID_GRADES.includes(grade)) return res.status(400).json({error:'أدخل عنوان الدورة واختر مستوى دراسياً صحيحاً.'});
   const result=await pool.query('INSERT INTO courses(title,description,subject_id,teacher_id,grade_level) VALUES($1,$2,$3,$4,$5) RETURNING *',[title,description,subjectId,req.user.id,grade]);
   res.status(201).json({course:result.rows[0]});
 }));
@@ -170,10 +173,10 @@ app.patch('/api/teacher/courses/:courseId/status', requireDatabase, requireAuth,
 }));
 app.post('/api/teacher/courses/:courseId/lessons', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), summary=clean(req.body.summary);
-  if(title.length<3) return res.status(400).json({error:'عنوان الدرس مطلوب.'});
+  if(title.length<3 || title.length>180 || summary.length>10000 || !validHttpsUrl(req.body.videoUrl) || !validHttpsUrl(req.body.resourceUrl)) return res.status(400).json({error:'تحقق من عنوان الدرس والملخص وروابط HTTPS.'});
   const result=await pool.query(`INSERT INTO lessons(course_id,title,summary,video_url,resource_url,sort_order,published)
   SELECT c.id,$2,$3,$4,$5,$6,$7 FROM courses c WHERE c.id=$1 AND c.teacher_id=$8 RETURNING *`,
-  [req.params.courseId,title,summary,req.body.videoUrl||null,req.body.resourceUrl||null,Number(req.body.sortOrder)||0,Boolean(req.body.published),req.user.id]);
+  [req.params.courseId,title,summary,req.body.videoUrl||null,req.body.resourceUrl||null,Number(req.body.sortOrder)||0,req.body.published===true,req.user.id]);
   if(!result.rowCount) return res.status(404).json({error:'الدورة غير موجودة أو لا تملك صلاحية تعديلها.'});
   res.status(201).json({lesson:result.rows[0]});
 }));
@@ -352,13 +355,13 @@ app.patch('/api/admin/users/:userId/status', requireDatabase, requireAuth, allow
 app.post('/api/admin/classrooms', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const name=clean(req.body.name), grade=clean(req.body.gradeLevel), year=clean(req.body.academicYear)||String(new Date().getFullYear());
   const capacity=Number(req.body.capacity||30);
-  if(name.length<2 || !grade || !Number.isInteger(capacity) || capacity<1 || capacity>100) return res.status(400).json({error:'تحقق من اسم القسم والمستوى والسعة.'});
+  if(name.length<2 || !VALID_GRADES.includes(grade) || !/^\\d{4}-\\d{4}$/.test(year) || !Number.isInteger(capacity) || capacity<1 || capacity>100) return res.status(400).json({error:'تحقق من اسم القسم والمستوى والسعة.'});
   const result=await pool.query('INSERT INTO classrooms(name,grade_level,academic_year,capacity) VALUES($1,$2,$3,$4) RETURNING *',[name,grade,year,capacity]);
   res.status(201).json({classroom:result.rows[0]});
 }));
 app.post('/api/admin/announcements', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), body=clean(req.body.body), audience=clean(req.body.audience||'all');
-  if(title.length<3 || body.length<3 || !['all','students','teachers','parents'].includes(audience)) return res.status(400).json({error:'تحقق من الإعلان والفئة المستهدفة.'});
+  if(title.length<3 || title.length>180 || body.length<3 || body.length>10000 || !['all','students','teachers','parents'].includes(audience)) return res.status(400).json({error:'تحقق من الإعلان والفئة المستهدفة.'});
   const result=await pool.query('INSERT INTO announcements(title,body,audience,created_by) VALUES($1,$2,$3,$4) RETURNING *',[title,body,audience,req.auth.id]);
   res.status(201).json({announcement:result.rows[0]});
 }));
@@ -394,4 +397,4 @@ if(require.main===module){
   start().catch(error=>{ console.error('Startup failed:',error.message); process.exit(1); });
   process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
 }
-module.exports = { app, validEmail, validPassword };
+module.exports = { app, validEmail, validPassword, validHttpsUrl, VALID_GRADES };
