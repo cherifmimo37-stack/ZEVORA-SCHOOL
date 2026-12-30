@@ -49,6 +49,11 @@
 - `GET /api/admin/overview`, `GET /api/admin/users`, `PATCH /api/admin/users/:userId/status`
 - `POST /api/admin/classrooms`, `POST /api/admin/announcements`, `GET /api/announcements`
 - `PATCH /api/teacher/courses/:courseId/status`, `GET /api/courses/:courseId/lessons`
+- `GET /api/student/parent-code`, `GET /api/student/parent-requests`, `PATCH /api/student/parent-requests/:requestId`
+- `POST /api/parent/link-requests`, `GET /api/parent/children`
+
+## تحديث قاعدة بيانات موجودة
+إذا كنت قد طبّقت المخطط السابق بالفعل، نفّذ ملفات `database/migrations/` بالترتيب بدلاً من إعادة إنشاء قاعدة البيانات.
 
 ## صفحات الواجهة
 - `/` الصفحة الرئيسية وفضاء التلميذ التجريبي.
