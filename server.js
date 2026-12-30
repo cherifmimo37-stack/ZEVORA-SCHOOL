@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -306,7 +307,19 @@ app.use((err,req,res,next)=>{
   const status=err.status||500;
   res.status(status).json({error: isProduction && status===500 ? 'حدث خطأ داخلي. حاول لاحقاً.' : err.message || 'حدث خطأ غير متوقع.'});
 });
-const server = app.listen(PORT,()=>console.log(`ZEVORA SCHOOL listening on ${PORT}`));
-async function shutdown(){ server.close(async()=>{ if(pool) await pool.end(); process.exit(0); }); }
+let server;
+async function start(){
+  if(pool){
+    const schemaSql=fs.readFileSync(path.join(__dirname,'database','schema.sql'),'utf8');
+    await pool.query(schemaSql);
+    console.log('ZEVORA SCHOOL database schema is ready.');
+  }
+  server=app.listen(PORT,()=>console.log(`ZEVORA SCHOOL listening on ${PORT}`));
+}
+async function shutdown(){
+  if(server) server.close(async()=>{ if(pool) await pool.end(); process.exit(0); });
+  else { if(pool) await pool.end(); process.exit(0); }
+}
+start().catch(error=>{ console.error('Startup failed:',error.message); process.exit(1); });
 process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown);
 module.exports = { app, validEmail, validPassword };
