@@ -45,11 +45,16 @@ function signToken(user) {
 function setAuthCookie(res, token) {
   res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
 }
-function requireAuth(req, res, next) {
-  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+async function requireAuth(req, res, next) {
+  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
   if (!token) return res.status(401).json({ error: 'يرجى تسجيل الدخول.' });
   try {
     const decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' });
+    if (!pool) return res.status(503).json({ error: 'قاعدة البيانات غير مهيأة.' });
+    const account = await pool.query('SELECT role,status FROM users WHERE id=$1',[decoded.sub]);
+    if (!account.rowCount || account.rows[0].status !== 'active' || account.rows[0].role !== decoded.role) {
+      return res.status(401).json({ error: 'الحساب غير نشط أو انتهت صلاحيته.' });
+    }
     req.auth = { id: decoded.sub, role: decoded.role };
     next();
   } catch { return res.status(401).json({ error: 'انتهت الجلسة. سجل الدخول من جديد.' }); }
