@@ -17,7 +17,8 @@
 - إنشاء الدورات ونشرها، وإضافة الدروس والروابط التعليمية والواجبات.
 - إرسال التلميذ لإجاباته، وتصحيح الأستاذ وإرجاع العلامات والملاحظات.
 - جدولة الحصص بروابط HTTPS خارجية.
-- إنشاء الأقسام الدراسية وإعلانات حسب الجمهور.
+- إنشاء الأقسام الدراسية، تسجيل التلاميذ فيها حسب المستوى والسعة، وربط الدورات بقسم محدد أو بالمستوى كاملاً.
+- إعلانات حسب الجمهور.
 - ملخص متابعة الواجبات للأولياء.
 - تغيير كلمة المرور من داخل مساحة العمل.
 - PWA أساسية وصفحات شروط الاستخدام والخصوصية.
@@ -48,7 +49,7 @@ GitHub Actions يشغّل الاختبارات تلقائياً عند التح�
 - `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`
 - `POST /api/setup/administrator` (تهيئة أول مدير فقط)
 - `GET /api/courses`, `GET /api/courses/:courseId/lessons`
-- `POST /api/teacher/courses`, `PATCH /api/teacher/courses/:courseId/status`
+- `GET /api/teacher/classrooms`, `POST /api/teacher/courses`, `PATCH /api/teacher/courses/:courseId/status`
 - `POST /api/teacher/courses/:courseId/lessons`, `POST /api/teacher/courses/:courseId/assignments`
 - `GET /api/teacher/submissions`, `PATCH /api/teacher/submissions/:submissionId/grade`
 - `POST /api/teacher/courses/:courseId/sessions`, `GET /api/sessions`, `PATCH /api/teacher/sessions/:sessionId/status`
@@ -56,7 +57,8 @@ GitHub Actions يشغّل الاختبارات تلقائياً عند التح�
 - `GET /api/student/parent-code`, `GET /api/student/parent-requests`, `PATCH /api/student/parent-requests/:requestId`
 - `POST /api/parent/children`, `POST /api/parent/link-requests`, `GET /api/parent/children`
 - `GET /api/admin/overview`, `GET /api/admin/users`, `PATCH /api/admin/users/:userId/status`
-- `POST /api/admin/classrooms`, `POST /api/admin/announcements`, `GET /api/announcements`
+- `GET /api/admin/classrooms`, `POST /api/admin/classrooms`, `GET /api/admin/classrooms/:classroomId/students`, `POST /api/admin/classrooms/:classroomId/enrollments`, `DELETE /api/admin/classrooms/:classroomId/enrollments/:studentId`
+- `POST /api/admin/announcements`, `GET /api/announcements`
 
 ## قاعدة البيانات
 - المخطط الرئيسي: `database/schema.sql` ويُطبق بصورة idempotent عند بدء الخادم.
