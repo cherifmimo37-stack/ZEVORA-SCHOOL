@@ -32,8 +32,8 @@ app.use('/assets', express.static(path.join(__dirname, 'assets'), { maxAge: '7d'
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: 'draft-7', legacyHeaders: false });
 const clean = value => String(value ?? '').trim();
-const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
-const validPassword = value => typeof value === 'string' && value.length >= 10;
+const validEmail = value => clean(value).length <= 190 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
+const validPassword = value => typeof value === 'string' && value.length >= 10 && value.length <= 128;
 const VALID_GRADES = ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'];
 const GUARDIAN_CONSENT_TEXT = 'أقرّ أنني الولي القانوني وأوافق على إنشاء حساب التلميذ ومعالجة بياناته التعليمية وفق سياسة الخصوصية.';
 const validHttpsUrl = value => { if (!value) return true; try { return new URL(value).protocol === 'https:'; } catch { return false; } };
@@ -51,18 +51,20 @@ function setAuthCookie(res, token) {
   res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
 }
 async function requireAuth(req, res, next) {
-  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
   if (!token) return res.status(401).json({ error: 'يرجى تسجيل الدخول.' });
+  let decoded;
+  try { decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' }); }
+  catch { return res.status(401).json({ error: 'انتهت الجلسة. سجل الدخول من جديد.' }); }
+  if (!pool) return res.status(503).json({ error: 'قاعدة البيانات غير مهيأة.' });
   try {
-    const decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' });
-    if (!pool) return res.status(503).json({ error: 'قاعدة البيانات غير مهيأة.' });
     const account = await pool.query('SELECT role,status FROM users WHERE id=$1',[decoded.sub]);
     if (!account.rowCount || account.rows[0].status !== 'active' || account.rows[0].role !== decoded.role) {
       return res.status(401).json({ error: 'الحساب غير نشط أو انتهت صلاحيته.' });
     }
     req.auth = { id: decoded.sub, role: decoded.role };
     next();
-  } catch { return res.status(401).json({ error: 'انتهت الجلسة. سجل الدخول من جديد.' }); }
+  } catch (error) { next(error); }
 }
 const allow = (...roles) => (req, res, next) => roles.includes(req.auth.role) ? next() : res.status(403).json({ error: 'ليست لديك صلاحية لهذا الإجراء.' });
 async function currentUser(req, res, next) {
@@ -75,9 +77,9 @@ async function currentUser(req, res, next) {
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 app.get('/api/health', asyncRoute(async (req, res) => {
-  let database = 'not_configured';
-  if (pool) { await pool.query('SELECT 1'); database = 'connected'; }
-  res.json({ ok: true, app: 'ZEVORA SCHOOL', database, time: new Date().toISOString() });
+  if (!pool) return res.status(503).json({ ok:false, app:'ZEVORA SCHOOL', database:'not_configured' });
+  await pool.query('SELECT 1');
+  res.json({ ok:true, app:'ZEVORA SCHOOL', database:'connected', time:new Date().toISOString() });
 }));
 app.get('/api/catalog', (req, res) => res.json({
   grades: ['الأولى ابتدائي','الثانية ابتدائي','الثالثة ابتدائي','الرابعة ابتدائي','الخامسة ابتدائي','الأولى متوسط','الثانية متوسط','الثالثة متوسط','الرابعة متوسط','الأولى ثانوي','الثانية ثانوي','الثالثة ثانوي'],
@@ -195,7 +197,7 @@ app.post('/api/teacher/courses/:courseId/lessons', requireDatabase, requireAuth,
 }));
 app.post('/api/teacher/courses/:courseId/assignments', requireDatabase, requireAuth, allow('teacher'), currentUser, asyncRoute(async(req,res)=>{
   const title=clean(req.body.title), instructions=clean(req.body.instructions), maxScore=Number(req.body.maxScore||20);
-  if(title.length<3 || !Number.isFinite(maxScore) || maxScore<=0 || maxScore>1000) return res.status(400).json({error:'تحقق من عنوان الواجب والدرجة القصوى.'});
+  if(title.length<3 || title.length>180 || instructions.length>10000 || !Number.isFinite(maxScore) || maxScore<=0 || maxScore>100) return res.status(400).json({error:'تحقق من عنوان الواجب والتعليمات والدرجة القصوى (حتى 100).'});\n  if(req.body.dueAt && Number.isNaN(Date.parse(req.body.dueAt))) return res.status(400).json({error:'تاريخ آخر أجل غير صحيح.'});
   const result=await pool.query(`INSERT INTO assignments(course_id,title,instructions,due_at,max_score,published)
   SELECT c.id,$2,$3,$4,$5,$6 FROM courses c WHERE c.id=$1 AND c.teacher_id=$7 RETURNING *`,
   [req.params.courseId,title,instructions,req.body.dueAt||null,maxScore,Boolean(req.body.published),req.user.id]);
@@ -430,6 +432,8 @@ app.use((err,req,res,next)=>{
 });
 let server;
 async function start(){
+  if(isProduction && JWT_SECRET.length<32) throw new Error('JWT_SECRET must contain at least 32 characters in production.');
+  if(isProduction && !pool) throw new Error('DATABASE_URL is required in production.');
   if(pool){
     const schemaSql=fs.readFileSync(path.join(__dirname,'database','schema.sql'),'utf8');
     await pool.query(schemaSql);
