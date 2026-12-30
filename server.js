@@ -46,7 +46,7 @@ function setAuthCookie(res, token) {
   res.cookie('zs_session', token, { httpOnly: true, secure: isProduction, sameSite: 'lax', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/' });
 }
 async function requireAuth(req, res, next) {
-  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+  const token = req.cookies.zs_session || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ error: 'يرجى تسجيل الدخول.' });
   try {
     const decoded = jwt.verify(token, JWT_SECRET, { issuer: 'zevora-school' });
