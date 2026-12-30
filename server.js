@@ -403,6 +403,42 @@ app.patch('/api/admin/users/:userId/status', requireDatabase, requireAuth, allow
   await pool.query('INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,$2,$3,$4,$5)',[req.auth.id,'user_status_changed','user',req.params.userId,JSON.stringify({status})]);
   res.json({user:result.rows[0]});
 }));
+app.get('/api/admin/classrooms', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT c.id,c.name,c.grade_level,c.academic_year,c.capacity,c.status,c.created_at,
+    COUNT(e.student_id)::int AS enrolled_count
+    FROM classrooms c LEFT JOIN enrollments e ON e.classroom_id=c.id
+    GROUP BY c.id ORDER BY c.created_at DESC LIMIT 200`);
+  res.json({classrooms:result.rows});
+}));
+app.get('/api/admin/classrooms/:classroomId/students', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const result=await pool.query(`SELECT u.id,u.full_name,u.email,u.grade_level,e.enrolled_at
+    FROM enrollments e JOIN users u ON u.id=e.student_id WHERE e.classroom_id=$1 ORDER BY u.full_name`,[req.params.classroomId]);
+  res.json({students:result.rows});
+}));
+app.post('/api/admin/classrooms/:classroomId/enrollments', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const studentId=clean(req.body.studentId);
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(studentId)) return res.status(400).json({error:'معرّف التلميذ غير صالح.'});
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const classroom=await client.query("SELECT id,grade_level,capacity,status FROM classrooms WHERE id=$1 FOR UPDATE",[req.params.classroomId]);
+    if(!classroom.rowCount || classroom.rows[0].status!=='active'){await client.query('ROLLBACK');return res.status(404).json({error:'القسم غير موجود أو مؤرشف.'});}
+    const student=await client.query("SELECT id,grade_level FROM users WHERE id=$1 AND role='student' AND status='active'",[studentId]);
+    if(!student.rowCount || student.rows[0].grade_level!==classroom.rows[0].grade_level){await client.query('ROLLBACK');return res.status(400).json({error:'التلميذ غير نشط أو مستواه لا يطابق القسم.'});}
+    const count=await client.query('SELECT COUNT(*)::int AS total FROM enrollments WHERE classroom_id=$1',[req.params.classroomId]);
+    if(count.rows[0].total>=classroom.rows[0].capacity){await client.query('ROLLBACK');return res.status(409).json({error:'اكتملت سعة هذا القسم.'});}
+    const added=await client.query('INSERT INTO enrollments(classroom_id,student_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING classroom_id,student_id',[req.params.classroomId,studentId]);
+    if(!added.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'هذا التلميذ مسجل في القسم بالفعل.'});}
+    await client.query("INSERT INTO audit_logs(actor_id,action,target_type,target_id,metadata) VALUES($1,'student_enrolled','classroom',$2,$3)",[req.auth.id,req.params.classroomId,JSON.stringify({studentId})]);
+    await client.query('COMMIT');
+    res.status(201).json({enrollment:added.rows[0],message:'تم تسجيل التلميذ في القسم.'});
+  }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
+}));
+app.delete('/api/admin/classrooms/:classroomId/enrollments/:studentId', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
+  const result=await pool.query('DELETE FROM enrollments WHERE classroom_id=$1 AND student_id=$2 RETURNING student_id',[req.params.classroomId,req.params.studentId]);
+  if(!result.rowCount)return res.status(404).json({error:'التسجيل غير موجود.'});
+  res.json({ok:true,message:'تم إخراج التلميذ من القسم.'});
+}));
 app.post('/api/admin/classrooms', requireDatabase, requireAuth, allow('admin'), asyncRoute(async(req,res)=>{
   const name=clean(req.body.name), grade=clean(req.body.gradeLevel), year=clean(req.body.academicYear)||String(new Date().getFullYear());
   const capacity=Number(req.body.capacity||30);
